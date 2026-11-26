@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' show ImageFilter;
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:chewie/chewie.dart';
@@ -2189,6 +2190,143 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
+  Widget _cover(Vod vod, double w, double h) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(10),
+      child: SizedBox(
+        width: w,
+        height: h,
+        child: vod.pic.isEmpty
+            ? posterPlaceholder()
+            : CachedNetworkImage(
+                imageUrl: vod.pic,
+                memCacheWidth: 400,
+                fit: BoxFit.cover,
+                errorWidget: (_, __, ___) => posterPlaceholder(icon: Icons.broken_image),
+              ),
+      ),
+    );
+  }
+
+  Widget _tag(String t, bool isDark) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: isDark ? Colors.white.withAlpha(28) : Colors.black.withAlpha(18),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(t, style: const TextStyle(fontSize: 12)),
+    );
+  }
+
+  /// 顶部：模糊海报背景 + 大封面 + 片名/标签
+  Widget _header(Vod vod, bool isDark) {
+    final bg = Theme.of(context).scaffoldBackgroundColor;
+    final tags = [vod.year, vod.area, vod.typeName].where((e) => e.isNotEmpty).toList();
+    return ClipRect(
+      child: Stack(
+        children: [
+        if (vod.pic.isNotEmpty)
+          Positioned.fill(
+            child: ImageFiltered(
+              imageFilter: ImageFilter.blur(sigmaX: 28, sigmaY: 28),
+              child: CachedNetworkImage(
+                imageUrl: vod.pic,
+                memCacheWidth: 200,
+                fit: BoxFit.cover,
+                errorWidget: (_, __, ___) => const SizedBox(),
+              ),
+            ),
+          ),
+        Positioned.fill(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [bg.withAlpha(90), bg.withAlpha(170), bg],
+                stops: const [0.0, 0.6, 1.0],
+              ),
+            ),
+          ),
+        ),
+        SafeArea(
+          bottom: false,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 6, 14, 6),
+                child: Row(
+                  children: [
+                    glassCircleButton(
+                      icon: Icons.arrow_back_ios_new,
+                      onTap: () => Navigator.maybePop(context),
+                    ),
+                    const Spacer(),
+                    glassCircleButton(
+                      icon: _fav ? Icons.favorite : Icons.favorite_border,
+                      color: _fav ? kAccent : null,
+                      tooltip: '收藏',
+                      onTap: _toggleFav,
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    _cover(vod, 120, 180),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(vod.name,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
+                          const SizedBox(height: 8),
+                          if (tags.isNotEmpty)
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: [for (final t in tags) _tag(t, isDark)],
+                            ),
+                          if (vod.remarks.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            Text(vod.remarks,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                    color: kAccent, fontWeight: FontWeight.bold)),
+                          ],
+                          const SizedBox(height: 6),
+                          Text(
+                            [
+                              '来源：${vod.source}',
+                              if (vod.vodClass.isNotEmpty) vod.vodClass,
+                            ].join(' · '),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(color: Colors.grey, fontSize: 12),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final vod = widget.vod;
@@ -2201,219 +2339,195 @@ class _DetailPageState extends State<DetailPage> {
         ? '继续播放 · ${line.episodes[_resumeIndex].name}'
         : '立即播放';
     return Scaffold(
-      appBar: AppBar(
-        title: Text(vod.name),
-        actions: [
-          IconButton(
-            icon: Icon(_fav ? Icons.favorite : Icons.favorite_border,
-                color: _fav ? kAccent : null),
-            tooltip: '收藏',
-            onPressed: _toggleFav,
-          ),
-        ],
-      ),
-      body: _loadingLines
-          ? const Center(child: CircularProgressIndicator(color: kAccent))
-          : _linesError != null || line == null
-              ? Center(child: Text(_linesError ?? '没有可播的线路'))
-              : Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+      body: CustomScrollView(
+        slivers: [
+          SliverToBoxAdapter(child: _header(vod, isDark)),
+          if (_loadingLines)
+            const SliverToBoxAdapter(
+              child: Padding(
+                padding: EdgeInsets.only(top: 60),
+                child: Center(child: CircularProgressIndicator(color: kAccent)),
+              ),
+            )
+          else if (_linesError != null || line == null)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.only(top: 60),
+                child: Center(child: Text(_linesError ?? '没有可播的线路')),
+              ),
+            )
+          else ...[
+            // 立即播放：橙色液态玻璃大按钮
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
+                child: GestureDetector(
+                  onTap: () {
+                    HapticFeedback.lightImpact();
+                    _playEpisode(playIndex);
+                  },
+                  child: glassBox(
+                    radius: 24,
+                    tint: kAccent,
+                    opacity: 0.55,
+                    child: SizedBox(
+                      height: 48,
                       child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          GestureDetector(
-                            onTap: () => _playEpisode(playIndex),
-                            child: Stack(
-                              alignment: Alignment.center,
-                              children: [
-                                ClipRRect(
-                                  borderRadius: BorderRadius.circular(12),
-                                  child: vod.pic.isEmpty
-                                      ? Container(
-                                          width: 110,
-                                          height: 150,
-                                          color: const Color(0xFF242424),
-                                          child: const Icon(Icons.movie, color: Colors.grey),
-                                        )
-                                      : CachedNetworkImage(
-                                          imageUrl: vod.pic,
-                                          memCacheWidth: 400,
-                                          memCacheHeight: 550,
-                                          width: 110,
-                                          height: 150,
-                                          fit: BoxFit.cover,
-                                          errorWidget: (_, __, ___) => Container(
-                                            width: 110,
-                                            height: 150,
-                                            color: const Color(0xFF242424),
-                                            child: const Icon(Icons.broken_image,
-                                                color: Colors.grey),
-                                          ),
-                                        ),
-                                ),
-                                Container(
-                                  width: 44,
-                                  height: 44,
-                                  decoration: BoxDecoration(
-                                    color: Colors.black.withOpacity(0.45),
-                                    shape: BoxShape.circle,
-                                  ),
-                                  child: const Icon(Icons.play_arrow,
-                                      color: kAccent, size: 28),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 14),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(vod.name,
-                                    style: const TextStyle(
-                                        fontSize: 19, fontWeight: FontWeight.bold)),
-                                const SizedBox(height: 6),
-                                Text(
-                                    [vod.year, vod.area, vod.typeName]
-                                        .where((e) => e.isNotEmpty)
-                                        .join(' · '),
-                                    style: const TextStyle(color: Colors.grey)),
-                                if (vod.remarks.isNotEmpty) ...[
-                                  const SizedBox(height: 4),
-                                  Text(vod.remarks,
-                                      style: const TextStyle(color: Colors.grey)),
-                                ],
-                                const SizedBox(height: 4),
-                                Text('来源：${vod.source}',
-                                    style: const TextStyle(color: Colors.grey)),
-                                if (vod.vodClass.isNotEmpty) ...[
-                                  const SizedBox(height: 4),
-                                  Text(vod.vodClass,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(color: Colors.grey)),
-                                ],
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
-                      child: SizedBox(
-                        width: double.infinity,
-                        child: FilledButton.icon(
-                          onPressed: () => _playEpisode(playIndex),
-                          icon: const Icon(Icons.play_arrow),
-                          label: Text(playLabel,
+                          const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 26),
+                          const SizedBox(width: 4),
+                          Flexible(
+                            child: Text(
+                              playLabel,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
-                                  fontSize: 16, fontWeight: FontWeight.bold)),
-                          style: FilledButton.styleFrom(
-                            backgroundColor: kAccent,
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(vertical: 13),
-                            shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12)),
-                          ),
-                        ),
-                      ),
-                    ),
-                    if (_blurb.isNotEmpty) ...[
-                      const Padding(
-                        padding: EdgeInsets.fromLTRB(16, 16, 16, 0),
-                        child: Text('简介', style: TextStyle(fontWeight: FontWeight.bold)),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
-                        child: GestureDetector(
-                          onTap: () => setState(() => _blurbExpanded = !_blurbExpanded),
-                          child: Text(
-                            _blurb,
-                            maxLines: _blurbExpanded ? null : 3,
-                            overflow: _blurbExpanded
-                                ? TextOverflow.visible
-                                : TextOverflow.ellipsis,
-                            style: const TextStyle(color: Colors.grey, height: 1.5),
-                          ),
-                        ),
-                      ),
-                    ],
-                    const Padding(
-                      padding: EdgeInsets.fromLTRB(16, 16, 16, 0),
-                      child: Text('线路', style: TextStyle(fontWeight: FontWeight.bold)),
-                    ),
-                    SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                      child: Row(
-                        children: [
-                          for (var i = 0; i < _lines.length; i++)
-                            Padding(
-                              padding: const EdgeInsets.only(right: 8),
-                              child: ChoiceChip(
-                                label: Text(_lines[i].name),
-                                selected: i == _lineIndex,
-                                onSelected: (_) {
-                                  setState(() => _lineIndex = i);
-                                  _checkResume();
-                                },
+                                color: Colors.white,
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
                               ),
                             ),
+                          ),
                         ],
                       ),
                     ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-                      child: Text('选集 · 共 ${line.episodes.length} 集',
-                          style: const TextStyle(fontWeight: FontWeight.bold)),
-                    ),
-                    Expanded(
-                      child: GridView.builder(
-                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-                        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: 5,
-                          childAspectRatio: 2.4,
-                          crossAxisSpacing: 8,
-                          mainAxisSpacing: 8,
+                  ),
+                ),
+              ),
+            ),
+            if (_blurb.isNotEmpty)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 18, 16, 0),
+                  child: GestureDetector(
+                    onTap: () => setState(() => _blurbExpanded = !_blurbExpanded),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Text('简介',
+                                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+                            const Spacer(),
+                            Text(_blurbExpanded ? '收起' : '展开',
+                                style: const TextStyle(color: Colors.grey, fontSize: 12)),
+                            Icon(
+                                _blurbExpanded
+                                    ? Icons.keyboard_arrow_up
+                                    : Icons.keyboard_arrow_down,
+                                size: 16,
+                                color: Colors.grey),
+                          ],
                         ),
-                        itemCount: line.episodes.length,
-                        itemBuilder: (context, i) {
-                          final ep = line.episodes[i];
-                          final isResume = i == _resumeIndex;
-                          return GestureDetector(
-                            onTap: () => _playEpisode(i),
-                            child: Container(
-                              alignment: Alignment.center,
-                              decoration: BoxDecoration(
-                                color: isResume
-                                    ? kAccent
-                                    : (isDark
-                                        ? const Color(0xFF1E1E1E)
-                                        : const Color(0xFFEFEFEF)),
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              child: Text(
-                                ep.name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: isResume ? Colors.white : null,
-                                  fontWeight:
-                                      isResume ? FontWeight.bold : FontWeight.normal,
-                                ),
-                              ),
-                            ),
-                          );
-                        },
-                      ),
+                        const SizedBox(height: 6),
+                        Text(
+                          _blurb,
+                          maxLines: _blurbExpanded ? null : 3,
+                          overflow:
+                              _blurbExpanded ? TextOverflow.visible : TextOverflow.ellipsis,
+                          style: const TextStyle(color: Colors.grey, height: 1.5),
+                        ),
+                      ],
                     ),
+                  ),
+                ),
+              ),
+            const SliverToBoxAdapter(
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(16, 20, 16, 0),
+                child: Text('线路', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+              ),
+            ),
+            SliverToBoxAdapter(
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+                child: Row(
+                  children: [
+                    for (var i = 0; i < _lines.length; i++)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: glassChip(
+                          _lines[i].name,
+                          selected: i == _lineIndex,
+                          onTap: () {
+                            setState(() => _lineIndex = i);
+                            _checkResume();
+                          },
+                        ),
+                      ),
                   ],
                 ),
+              ),
+            ),
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),
+                child: Row(
+                  children: [
+                    const Text('选集',
+                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+                    const SizedBox(width: 8),
+                    Text('共 ${line.episodes.length} 集',
+                        style: const TextStyle(color: Colors.grey, fontSize: 13)),
+                  ],
+                ),
+              ),
+            ),
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 40),
+              sliver: SliverGrid(
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 5,
+                  childAspectRatio: 1.5,
+                  crossAxisSpacing: 8,
+                  mainAxisSpacing: 8,
+                ),
+                delegate: SliverChildBuilderDelegate(
+                  (context, i) {
+                    final ep = line.episodes[i];
+                    final isResume = i == _resumeIndex;
+                    return GestureDetector(
+                      onTap: () => _playEpisode(i),
+                      child: Container(
+                        alignment: Alignment.center,
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        decoration: BoxDecoration(
+                          color: isResume
+                              ? kAccent.withAlpha(isDark ? 60 : 40)
+                              : (isDark
+                                  ? Colors.white.withAlpha(20)
+                                  : Colors.black.withAlpha(12)),
+                          border: Border.all(
+                            color: isResume
+                                ? kAccent
+                                : (isDark
+                                    ? Colors.white.withAlpha(30)
+                                    : Colors.black.withAlpha(20)),
+                          ),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          ep.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: isResume ? kAccent : null,
+                            fontWeight: isResume ? FontWeight.bold : FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                  childCount: line.episodes.length,
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }
