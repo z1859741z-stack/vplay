@@ -48,13 +48,13 @@ class VPlayApp extends StatelessWidget {
               elevation: 0,
             ),
             colorScheme: const ColorScheme.light(
-              primary: kYellow,
-              secondary: kYellow,
-              secondaryContainer: Color(0xFFFFF0B3),
-              onSecondaryContainer: Color(0xFF7A5C00),
+              primary: kAccent,
+              secondary: kAccent,
+              secondaryContainer: Color(0xFFFFE2CC),
+              onSecondaryContainer: Color(0xFF8A3A00),
             ),
             filledButtonTheme: FilledButtonThemeData(
-              style: FilledButton.styleFrom(foregroundColor: Colors.black),
+              style: FilledButton.styleFrom(foregroundColor: Colors.white),
             ),
           ),
           darkTheme: ThemeData.dark().copyWith(
@@ -65,13 +65,13 @@ class VPlayApp extends StatelessWidget {
               elevation: 0,
             ),
             colorScheme: const ColorScheme.dark(
-              primary: kYellow,
-              secondary: kYellow,
-              secondaryContainer: Color(0xFF3D3200),
-              onSecondaryContainer: kYellow,
+              primary: kAccent,
+              secondary: kAccent,
+              secondaryContainer: Color(0xFF3D1C00),
+              onSecondaryContainer: kAccentLight,
             ),
             filledButtonTheme: FilledButtonThemeData(
-              style: FilledButton.styleFrom(foregroundColor: Colors.black),
+              style: FilledButton.styleFrom(foregroundColor: Colors.white),
             ),
           ),
           home: const MainNav(),
@@ -83,8 +83,13 @@ class VPlayApp extends StatelessWidget {
 
 // ---------- 液态玻璃风 ----------
 
-const kYellow = Color(0xFFFFC107);
-const kBg = Color(0xFF0B0B0B);
+/// 腾讯视频同款橙色主色
+const kAccent = Color(0xFFFF6A00);
+const kAccentLight = Color(0xFFFF8F3F);
+const kBg = Color(0xFF0E0E11);
+
+/// 让某个 tab 跳过去（首页搜索框点了 → 跳到搜索 tab）
+final navRequest = ValueNotifier<int?>(null);
 
 /// 磨砂玻璃容器
 Widget glassBox({required Widget child, double radius = 24, double opacity = 0.18, Color tint = Colors.white}) {
@@ -100,10 +105,106 @@ Widget glassBox({required Widget child, double radius = 24, double opacity = 0.1
       chromaticAberration: 0.012,
       saturation: 1.4,
       lightIntensity: 0.75,
-      glassColor: Color.fromARGB(alpha, tint.red, tint.green, tint.blue),
+      glassColor: tint.withAlpha(alpha),
     ),
     child: child,
   );
+}
+
+/// 圆形玻璃按钮（顶栏返回、收藏、设置等）
+Widget glassCircleButton({
+  required IconData icon,
+  required VoidCallback onTap,
+  Color? color,
+  double size = 40,
+  String? tooltip,
+}) {
+  final btn = GestureDetector(
+    onTap: () {
+      HapticFeedback.selectionClick();
+      onTap();
+    },
+    child: glassBox(
+      radius: size / 2,
+      child: SizedBox(
+        width: size,
+        height: size,
+        child: Icon(icon, size: size * 0.5, color: color),
+      ),
+    ),
+  );
+  return tooltip == null ? btn : Tooltip(message: tooltip, child: btn);
+}
+
+/// 玻璃风筛选芯片（选中=橙色玻璃）
+Widget glassChip(String label,
+    {bool selected = false, VoidCallback? onTap, Widget? icon}) {
+  return GlassChip(
+    label: label,
+    icon: icon,
+    selected: selected,
+    selectedColor: kAccent.withAlpha(150),
+    useOwnLayer: true,
+    quality: GlassQuality.standard,
+    labelStyle: TextStyle(
+      fontSize: 13,
+      fontWeight: selected ? FontWeight.bold : FontWeight.normal,
+      color: selected ? Colors.white : null,
+    ),
+    onTap: onTap == null
+        ? null
+        : () {
+            HapticFeedback.selectionClick();
+            onTap();
+          },
+  );
+}
+
+/// 玻璃顶栏：左侧大标题，右侧圆形玻璃按钮；二级页自动带返回
+class GlassTopBar extends StatelessWidget implements PreferredSizeWidget {
+  final String title;
+  final List<Widget> actions;
+  const GlassTopBar({super.key, required this.title, this.actions = const []});
+
+  @override
+  Size get preferredSize => const Size.fromHeight(60);
+
+  @override
+  Widget build(BuildContext context) {
+    final canPop = Navigator.of(context).canPop();
+    return SafeArea(
+      bottom: false,
+      child: SizedBox(
+        height: 60,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          child: Row(
+            children: [
+              if (canPop) ...[
+                glassCircleButton(
+                  icon: Icons.arrow_back_ios_new,
+                  onTap: () => Navigator.maybePop(context),
+                ),
+                const SizedBox(width: 10),
+              ],
+              Expanded(
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: canPop ? 19 : 24,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              for (final a in actions) ...[const SizedBox(width: 8), a],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// 海报网格宽高比：按屏宽算，海报 16:10 + 两行字，避免格子过高留黑空
@@ -122,7 +223,7 @@ Widget sectionHeader(String title, {VoidCallback? onMore}) {
           width: 4,
           height: 20,
           decoration: BoxDecoration(
-            color: kYellow,
+            color: kAccent,
             borderRadius: BorderRadius.circular(2),
           ),
         ),
@@ -209,13 +310,13 @@ class VodCard extends StatelessWidget {
                     child: Container(
                       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                       decoration: BoxDecoration(
-                        color: kYellow,
+                        color: kAccent,
                         borderRadius: BorderRadius.circular(10),
                       ),
                       child: Text(
                         badge,
                         style: const TextStyle(
-                          color: Colors.black,
+                          color: Colors.white,
                           fontSize: 11,
                           fontWeight: FontWeight.bold,
                         ),
@@ -717,7 +818,7 @@ class _SearchPageState extends State<SearchPage> {
             ),
             ListTile(
               title: const Text('全部源'),
-              trailing: _onlySource == null ? const Icon(Icons.check, color: kYellow) : null,
+              trailing: _onlySource == null ? const Icon(Icons.check, color: kAccent) : null,
               onTap: () {
                 Navigator.pop(context);
                 setState(() => _onlySource = null);
@@ -727,7 +828,7 @@ class _SearchPageState extends State<SearchPage> {
               ListTile(
                 title: Text(s['name']!),
                 trailing:
-                    _onlySource == s['name'] ? const Icon(Icons.check, color: kYellow) : null,
+                    _onlySource == s['name'] ? const Icon(Icons.check, color: kAccent) : null,
                 onTap: () {
                   Navigator.pop(context);
                   setState(() => _onlySource = s['name']);
@@ -778,13 +879,13 @@ class _SearchPageState extends State<SearchPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.transparent,
-      appBar: AppBar(
-        title: const Text('搜索'),
+      appBar: GlassTopBar(
+        title: '搜索',
         actions: [
-          IconButton(
-            icon: const Icon(Icons.tune),
+          glassCircleButton(
+            icon: Icons.tune,
             tooltip: '源管理',
-            onPressed: () async {
+            onTap: () async {
               await Navigator.push(
                 context,
                 MaterialPageRoute(builder: (_) => const SourcesPage()),
@@ -852,23 +953,23 @@ class _SearchPageState extends State<SearchPage> {
                 for (final t in _types)
                   Padding(
                     padding: const EdgeInsets.only(right: 8),
-                    child: ChoiceChip(
-                      label: Text(t),
+                    child: glassChip(
+                      t,
                       selected: _type == t,
-                      onSelected: (_) => setState(() => _type = t),
+                      onTap: () => setState(() => _type = t),
                     ),
                   ),
                 const SizedBox(width: 4),
-                ActionChip(
-                  avatar: const Icon(Icons.storage, size: 16),
-                  label: Text(_onlySource ?? '全部源'),
-                  onPressed: _pickSource,
+                glassChip(
+                  _onlySource ?? '全部源',
+                  icon: const Icon(Icons.storage, size: 16),
+                  onTap: _pickSource,
                 ),
                 const SizedBox(width: 8),
-                FilterChip(
-                  label: const Text('只看国语'),
+                glassChip(
+                  '只看国语',
                   selected: _onlyMandarin,
-                  onSelected: (v) => setState(() => _onlyMandarin = v),
+                  onTap: () => setState(() => _onlyMandarin = !_onlyMandarin),
                 ),
               ],
             ),
@@ -896,11 +997,12 @@ class _SearchPageState extends State<SearchPage> {
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Wrap(
                 spacing: 8,
+                runSpacing: 8,
                 children: [
                   for (final h in _history)
-                    ActionChip(
-                      label: Text(h),
-                      onPressed: () {
+                    glassChip(
+                      h,
+                      onTap: () {
                         _keywordCtl.text = h;
                         _doSearch(h);
                       },
@@ -915,7 +1017,7 @@ class _SearchPageState extends State<SearchPage> {
             ),
           Expanded(
             child: _searching
-                ? const Center(child: CircularProgressIndicator(color: kYellow))
+                ? const Center(child: CircularProgressIndicator(color: kAccent))
                 : _shown.isEmpty
                     ? Center(
                         child: Text(
@@ -975,7 +1077,21 @@ class _MainNavState extends State<MainNav> {
   static const _icons = [Icons.home, Icons.explore, Icons.search, Icons.favorite, Icons.person];
 
   @override
+  void initState() {
+    super.initState();
+    navRequest.addListener(_onNavRequest);
+  }
+
+  void _onNavRequest() {
+    final i = navRequest.value;
+    if (i == null) return;
+    navRequest.value = null;
+    _goTo(i);
+  }
+
+  @override
   void dispose() {
+    navRequest.removeListener(_onNavRequest);
     _pageController.dispose();
     super.dispose();
   }
@@ -995,7 +1111,7 @@ class _MainNavState extends State<MainNav> {
     return Scaffold(
       body: Stack(
         children: [
-          // 深绿渐变底，玻璃才有东西可折
+          // 腾讯视频式深色底：顶部一抹暖橙光，玻璃才有东西可折
           Positioned.fill(
             child: Container(
               decoration: BoxDecoration(
@@ -1003,9 +1119,9 @@ class _MainNavState extends State<MainNav> {
                   begin: Alignment.topCenter,
                   end: Alignment.bottomCenter,
                   colors: isDark
-                      ? const [Color(0xFF132019), Color(0xFF0B0F0C), Color(0xFF070707)]
-                      : const [Color(0xFFF0F6F1), Color(0xFFFFFFFF)],
-                  stops: isDark ? const [0.0, 0.55, 1.0] : const [0.0, 1.0],
+                      ? const [Color(0xFF2A1708), Color(0xFF121214), Color(0xFF0B0B0D)]
+                      : const [Color(0xFFFFF1E6), Color(0xFFF7F7F8), Color(0xFFFFFFFF)],
+                  stops: const [0.0, 0.35, 1.0],
                 ),
               ),
             ),
@@ -1026,71 +1142,28 @@ class _MainNavState extends State<MainNav> {
               ],
             ),
           ),
+          // 悬浮液态玻璃底栏：果冻指示器 + 橙色选中
           Positioned(
-            left: 16,
-            right: 16,
-            bottom: 20,
-            child: glassBox(
-              radius: 28,
-              opacity: isDark ? 0.22 : 0.75,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 6),
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    final tabW = constraints.maxWidth / 5;
-                    return Stack(
-                      children: [
-                        // 滑动的液态玻璃 pill：跟着选中的 tab 走，带回弹
-                        AnimatedPositioned(
-                          duration: const Duration(milliseconds: 450),
-                          curve: Curves.easeOutBack,
-                          left: tabW * _index + 6,
-                          top: 4,
-                          bottom: 4,
-                          width: tabW - 12,
-                          child: glassBox(
-                            radius: 20,
-                            opacity: 0.45,
-                            tint: kYellow,
-                            child: const SizedBox.expand(),
-                          ),
-                        ),
-                        Row(
-                          children: List.generate(5, (i) {
-                            final active = i == _index;
-                            return Expanded(
-                              child: GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTap: () => _goTo(i),
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    AnimatedScale(
-                                      scale: active ? 1.15 : 1.0,
-                                      duration: const Duration(milliseconds: 250),
-                                      child: Icon(_icons[i],
-                                          color: active ? kYellow : Colors.grey, size: 24),
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      _labels[i],
-                                      style: TextStyle(
-                                        color: active ? kYellow : Colors.grey,
-                                        fontSize: 11,
-                                        fontWeight:
-                                            active ? FontWeight.bold : FontWeight.normal,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            );
-                          }),
-                        ),
-                      ],
-                    );
-                  },
-                ),
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: SafeArea(
+              top: false,
+              child: GlassTabBar.bottom(
+                selectedIndex: _index,
+                onTabSelected: _goTo,
+                horizontalPadding: 16,
+                verticalPadding: 6,
+                barHeight: 62,
+                selectedIconColor: kAccent,
+                selectedLabelColor: kAccent,
+                unselectedIconColor: isDark ? Colors.white70 : Colors.black54,
+                unselectedLabelColor: isDark ? Colors.white70 : Colors.black54,
+                indicatorColor: kAccent.withAlpha(40),
+                tabs: [
+                  for (var i = 0; i < 5; i++)
+                    GlassTab(icon: Icon(_icons[i]), label: _labels[i]),
+                ],
               ),
             ),
           ),
@@ -1246,7 +1319,7 @@ class _HomeFeedPageState extends State<HomeFeedPage> {
               ListTile(
                 title: Text(s['name']!),
                 trailing:
-                    s['name'] == _sourceName ? const Icon(Icons.check, color: kYellow) : null,
+                    s['name'] == _sourceName ? const Icon(Icons.check, color: kAccent) : null,
                 onTap: () async {
                   Navigator.pop(context);
                   final prefs = await SharedPreferences.getInstance();
@@ -1271,7 +1344,7 @@ class _HomeFeedPageState extends State<HomeFeedPage> {
           children: [
             RefreshIndicator(
               onRefresh: _loadFeed,
-              color: kYellow,
+              color: kAccent,
               child: CustomScrollView(
                 cacheExtent: 800,
                 slivers: [
@@ -1280,7 +1353,7 @@ class _HomeFeedPageState extends State<HomeFeedPage> {
                     const SliverToBoxAdapter(
                       child: Padding(
                         padding: EdgeInsets.only(top: 120),
-                        child: Center(child: CircularProgressIndicator(color: kYellow)),
+                        child: Center(child: CircularProgressIndicator(color: kAccent)),
                       ),
                     )
                   else if (_sections.isEmpty)
@@ -1330,12 +1403,12 @@ class _HomeFeedPageState extends State<HomeFeedPage> {
                         padding: const EdgeInsets.only(top: 4, bottom: 8),
                         child: Center(
                           child: _loadingMore
-                              ? const CircularProgressIndicator(color: kYellow)
+                              ? const CircularProgressIndicator(color: kAccent)
                               : OutlinedButton(
                                   onPressed: _loadMore,
                                   style: OutlinedButton.styleFrom(
-                                    foregroundColor: kYellow,
-                                    side: const BorderSide(color: kYellow),
+                                    foregroundColor: kAccent,
+                                    side: const BorderSide(color: kAccent),
                                     shape: RoundedRectangleBorder(
                                       borderRadius: BorderRadius.circular(20),
                                     ),
@@ -1371,7 +1444,7 @@ class _HomeFeedPageState extends State<HomeFeedPage> {
                                 width: 8,
                                 height: 8,
                                 decoration: const BoxDecoration(
-                                  color: kYellow,
+                                  color: kAccent,
                                   shape: BoxShape.circle,
                                 ),
                               ),
@@ -1468,9 +1541,9 @@ class _SectionListPageState extends State<SectionListPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text(widget.title)),
+      appBar: GlassTopBar(title: widget.title),
       body: _loading
-          ? const Center(child: CircularProgressIndicator(color: kYellow))
+          ? const Center(child: CircularProgressIndicator(color: kAccent))
           : _items.isEmpty
               ? const Center(child: Text('没有更多了', style: TextStyle(color: Colors.grey)))
               : GridView.builder(
@@ -1515,10 +1588,9 @@ class DiscoverPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Scaffold(
       backgroundColor: Colors.transparent,
-      appBar: AppBar(title: const Text('发现')),
+      appBar: const GlassTopBar(title: '发现'),
       body: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 110),
         child: Column(
@@ -1531,9 +1603,10 @@ class DiscoverPage extends StatelessWidget {
               runSpacing: 10,
               children: [
                 for (final (name, icon) in _cats)
-                  GestureDetector(
+                  glassChip(
+                    name,
+                    icon: Icon(icon, size: 16, color: kAccent),
                     onTap: () {
-                      HapticFeedback.selectionClick();
                       Navigator.push(
                         context,
                         MaterialPageRoute(
@@ -1545,21 +1618,6 @@ class DiscoverPage extends StatelessWidget {
                         ),
                       );
                     },
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-                      decoration: BoxDecoration(
-                        color: isDark ? const Color(0xFF1E1E1E) : const Color(0xFFEFEFEF),
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(icon, size: 16, color: kYellow),
-                          const SizedBox(width: 6),
-                          Text(name, style: const TextStyle(fontSize: 14)),
-                        ],
-                      ),
-                    ),
                   ),
               ],
             ),
@@ -1600,7 +1658,7 @@ class _FavoritesPageState extends State<FavoritesPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.transparent,
-      appBar: AppBar(title: const Text('收藏')),
+      appBar: const GlassTopBar(title: '收藏'),
       body: _favs.isEmpty
           ? const Center(
               child: Text('还没有收藏，看到喜欢的片点右上角的心',
@@ -1656,7 +1714,7 @@ class _ProfilePageState extends State<ProfilePage> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.transparent,
-      appBar: AppBar(title: const Text('我的')),
+      appBar: const GlassTopBar(title: '我的'),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 110),
         children: [
@@ -1665,21 +1723,21 @@ class _ProfilePageState extends State<ProfilePage> {
             title: const Text('深色模式'),
             value: 'dark',
             groupValue: _theme,
-            activeColor: kYellow,
+            activeColor: kAccent,
             onChanged: (v) => _setTheme(v!),
           ),
           RadioListTile<String>(
             title: const Text('浅色模式'),
             value: 'light',
             groupValue: _theme,
-            activeColor: kYellow,
+            activeColor: kAccent,
             onChanged: (v) => _setTheme(v!),
           ),
           RadioListTile<String>(
             title: const Text('跟随系统'),
             value: 'system',
             groupValue: _theme,
-            activeColor: kYellow,
+            activeColor: kAccent,
             onChanged: (v) => _setTheme(v!),
           ),
           const Divider(),
@@ -1836,14 +1894,14 @@ class _DetailPageState extends State<DetailPage> {
         actions: [
           IconButton(
             icon: Icon(_fav ? Icons.favorite : Icons.favorite_border,
-                color: _fav ? kYellow : null),
+                color: _fav ? kAccent : null),
             tooltip: '收藏',
             onPressed: _toggleFav,
           ),
         ],
       ),
       body: _loadingLines
-          ? const Center(child: CircularProgressIndicator(color: kYellow))
+          ? const Center(child: CircularProgressIndicator(color: kAccent))
           : _linesError != null || line == null
               ? Center(child: Text(_linesError ?? '没有可播的线路'))
               : Column(
@@ -1892,7 +1950,7 @@ class _DetailPageState extends State<DetailPage> {
                                     shape: BoxShape.circle,
                                   ),
                                   child: const Icon(Icons.play_arrow,
-                                      color: kYellow, size: 28),
+                                      color: kAccent, size: 28),
                                 ),
                               ],
                             ),
@@ -1943,8 +2001,8 @@ class _DetailPageState extends State<DetailPage> {
                               style: const TextStyle(
                                   fontSize: 16, fontWeight: FontWeight.bold)),
                           style: FilledButton.styleFrom(
-                            backgroundColor: kYellow,
-                            foregroundColor: Colors.black,
+                            backgroundColor: kAccent,
+                            foregroundColor: Colors.white,
                             padding: const EdgeInsets.symmetric(vertical: 13),
                             shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(12)),
@@ -2020,7 +2078,7 @@ class _DetailPageState extends State<DetailPage> {
                               alignment: Alignment.center,
                               decoration: BoxDecoration(
                                 color: isResume
-                                    ? kYellow
+                                    ? kAccent
                                     : (isDark
                                         ? const Color(0xFF1E1E1E)
                                         : const Color(0xFFEFEFEF)),
@@ -2032,7 +2090,7 @@ class _DetailPageState extends State<DetailPage> {
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   fontSize: 12,
-                                  color: isResume ? Colors.black : null,
+                                  color: isResume ? Colors.white : null,
                                   fontWeight:
                                       isResume ? FontWeight.bold : FontWeight.normal,
                                 ),
@@ -2152,7 +2210,7 @@ class _SourcesPageState extends State<SourcesPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('源管理')),
+      appBar: const GlassTopBar(title: '源管理'),
       body: ListView(
         padding: const EdgeInsets.all(12),
         children: [
@@ -2327,14 +2385,14 @@ class _PlayerPageState extends State<PlayerPage> {
           allowPlaybackSpeedChanging: true,
           playbackSpeeds: const [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0],
           materialProgressColors: ChewieProgressColors(
-            playedColor: kYellow,
-            handleColor: kYellow,
+            playedColor: kAccent,
+            handleColor: kAccent,
             backgroundColor: Colors.white24,
             bufferedColor: Colors.white38,
           ),
           cupertinoProgressColors: ChewieProgressColors(
-            playedColor: kYellow,
-            handleColor: kYellow,
+            playedColor: kAccent,
+            handleColor: kAccent,
             backgroundColor: Colors.white24,
             bufferedColor: Colors.white38,
           ),
@@ -2542,7 +2600,7 @@ class _PlayerPageState extends State<PlayerPage> {
                     child: Container(
                       alignment: Alignment.center,
                       decoration: BoxDecoration(
-                        color: current ? kYellow : const Color(0xFF1E1E1E),
+                        color: current ? kAccent : const Color(0xFF1E1E1E),
                         borderRadius: BorderRadius.circular(8),
                       ),
                       child: Text(
@@ -2551,7 +2609,7 @@ class _PlayerPageState extends State<PlayerPage> {
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 12,
-                          color: current ? Colors.black : Colors.white,
+                          color: Colors.white,
                           fontWeight:
                               current ? FontWeight.bold : FontWeight.normal,
                         ),
@@ -2597,7 +2655,7 @@ class _PlayerPageState extends State<PlayerPage> {
                 title: Text(widget.lines[i].name),
                 subtitle: Text(_lineQuality(i)),
                 trailing: i == widget.lineIndex
-                    ? const Icon(Icons.check, color: kYellow)
+                    ? const Icon(Icons.check, color: kAccent)
                     : null,
                 onTap: () {
                   Navigator.pop(context);
@@ -2721,7 +2779,7 @@ class _PlayerPageState extends State<PlayerPage> {
                 ? Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const CircularProgressIndicator(color: kYellow),
+                      const CircularProgressIndicator(color: kAccent),
                       const SizedBox(height: 12),
                       Text(
                         _tryTotal > 1
