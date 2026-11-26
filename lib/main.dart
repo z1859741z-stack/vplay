@@ -2103,6 +2103,58 @@ class _FavoritesPageState extends State<FavoritesPage> {
 
 // ---------- 我的 ----------
 
+/// 分组标题（小号灰字）
+Widget groupLabel(BuildContext context, String text) => Padding(
+      padding: const EdgeInsets.fromLTRB(16, 18, 16, 8),
+      child: Text(text,
+          style: TextStyle(
+              fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.of(context).textSecondary)),
+    );
+
+/// 圆角分组卡片：子项之间用缩进的细分隔线
+Widget groupedSection(BuildContext context, List<Widget> children) {
+  final c = AppColors.of(context);
+  final items = <Widget>[];
+  for (var i = 0; i < children.length; i++) {
+    if (i > 0) items.add(Divider(height: 0.5, thickness: 0.5, indent: 52, color: c.divider));
+    items.add(children[i]);
+  }
+  return ClipRRect(
+    borderRadius: BorderRadius.circular(14),
+    child: Material(
+      color: c.surface,
+      child: Column(mainAxisSize: MainAxisSize.min, children: items),
+    ),
+  );
+}
+
+/// 分组里的一行
+Widget groupedTile(BuildContext context,
+    {required IconData icon, required String title, bool chevron = false, VoidCallback? onTap}) {
+  final c = AppColors.of(context);
+  return InkWell(
+    onTap: onTap == null
+        ? null
+        : () {
+            HapticFeedback.selectionClick();
+            onTap();
+          },
+    child: SizedBox(
+      height: 52,
+      child: Row(
+        children: [
+          const SizedBox(width: 16),
+          Icon(icon, size: 20, color: c.textSecondary),
+          const SizedBox(width: 16),
+          Expanded(child: Text(title, style: TextStyle(fontSize: 15, color: c.text))),
+          if (chevron) Icon(Icons.chevron_right, size: 20, color: c.textTertiary),
+          const SizedBox(width: 12),
+        ],
+      ),
+    ),
+  );
+}
+
 class ProfilePage extends StatefulWidget {
   const ProfilePage({super.key});
   @override
@@ -2132,82 +2184,95 @@ class _ProfilePageState extends State<ProfilePage> {
         v == 'light' ? ThemeMode.light : v == 'system' ? ThemeMode.system : ThemeMode.dark;
   }
 
+  int get _themeIndex => _theme == 'light' ? 1 : _theme == 'system' ? 2 : 0;
+
   @override
   Widget build(BuildContext context) {
+    final c = AppColors.of(context);
     return Scaffold(
       backgroundColor: Colors.transparent,
       appBar: const GlassTopBar(title: '我的'),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 110),
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 110),
         children: [
-          const Text('外观', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-          RadioListTile<String>(
-            title: const Text('深色模式'),
-            value: 'dark',
-            groupValue: _theme,
-            activeColor: kAccent,
-            onChanged: (v) => _setTheme(v!),
-          ),
-          RadioListTile<String>(
-            title: const Text('浅色模式'),
-            value: 'light',
-            groupValue: _theme,
-            activeColor: kAccent,
-            onChanged: (v) => _setTheme(v!),
-          ),
-          RadioListTile<String>(
-            title: const Text('跟随系统'),
-            value: 'system',
-            groupValue: _theme,
-            activeColor: kAccent,
-            onChanged: (v) => _setTheme(v!),
-          ),
-          const Divider(),
-          ListTile(
-            leading: const Icon(Icons.tune),
-            title: const Text('源管理'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const SourcesPage()),
-              );
+          groupLabel(context, '外观'),
+          GlassSegmentedControl(
+            segments: const [
+              GlassTab(label: '深色'),
+              GlassTab(label: '浅色'),
+              GlassTab(label: '跟随系统'),
+            ],
+            selectedIndex: _themeIndex,
+            onSegmentSelected: (i) {
+              HapticFeedback.selectionClick();
+              _setTheme(const ['dark', 'light', 'system'][i]);
             },
+            height: 40,
+            borderRadius: 20,
+            useOwnLayer: true,
+            quality: GlassQuality.standard,
+            settings: glassSettings(c),
+            indicatorColor: kAccent.withAlpha(c.isDark ? 190 : 225),
+            selectedTextStyle: const TextStyle(
+                fontSize: 14, fontWeight: FontWeight.w600, color: Colors.white),
+            unselectedTextStyle: TextStyle(fontSize: 14, color: c.textSecondary),
           ),
-          ListTile(
-            leading: const Icon(Icons.refresh),
-            title: const Text('从网上拉取最新源'),
-            onTap: () async {
-              final r = await fetchRemoteSources();
-              if (!mounted) return;
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text(r == null ? '拉取失败，用的还是上次的源' : '源列表已更新到最新')),
-              );
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.delete_outline),
-            title: const Text('清空搜索历史'),
-            onTap: () async {
-              final prefs = await SharedPreferences.getInstance();
-              await prefs.remove('search_history');
-              if (!mounted) return;
-              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('已清空')));
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.delete_outline),
-            title: const Text('清空收藏'),
-            onTap: () async {
-              final prefs = await SharedPreferences.getInstance();
-              await prefs.remove('favorites_json');
-              if (!mounted) return;
-              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('已清空')));
-            },
-          ),
-          const SizedBox(height: 16),
+          groupLabel(context, '片源'),
+          groupedSection(context, [
+            groupedTile(
+              context,
+              icon: Icons.tune,
+              title: '源管理',
+              chevron: true,
+              onTap: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const SourcesPage()),
+                );
+              },
+            ),
+            groupedTile(
+              context,
+              icon: Icons.refresh,
+              title: '从网上拉取最新源',
+              onTap: () async {
+                final r = await fetchRemoteSources();
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text(r == null ? '拉取失败，用的还是上次的源' : '源列表已更新到最新')),
+                );
+              },
+            ),
+          ]),
+          groupLabel(context, '数据'),
+          groupedSection(context, [
+            groupedTile(
+              context,
+              icon: Icons.history,
+              title: '清空搜索历史',
+              onTap: () async {
+                final prefs = await SharedPreferences.getInstance();
+                await prefs.remove('search_history');
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('已清空')));
+              },
+            ),
+            groupedTile(
+              context,
+              icon: Icons.delete_outline,
+              title: '清空收藏',
+              onTap: () async {
+                final prefs = await SharedPreferences.getInstance();
+                await prefs.remove('favorites_json');
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('已清空')));
+              },
+            ),
+          ]),
+          const SizedBox(height: 28),
           Center(
-            child: Text('影搜 v1.0 · 片源来自公开采集站', style: TextStyle(color: AppColors.of(context).textSecondary, fontSize: 12)),
+            child: Text('影搜 v1.0 · 片源来自公开采集站',
+                style: TextStyle(color: c.textTertiary, fontSize: 12)),
           ),
         ],
       ),
