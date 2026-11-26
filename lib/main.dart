@@ -327,6 +327,133 @@ class GlassTopBar extends StatelessWidget implements PreferredSizeWidget {
   }
 }
 
+/// 统一的底部弹窗：圆角面板 + 小把手 + 标题，内容自己给
+Future<T?> showAppSheet<T>(
+  BuildContext context, {
+  required String title,
+  String? subtitle,
+  required Widget child,
+  bool forceDark = false, // 播放器里始终用深色，和黑底画面一致
+  double maxHeightFactor = 0.7,
+}) {
+  return showModalBottomSheet<T>(
+    context: context,
+    backgroundColor: Colors.transparent,
+    isScrollControlled: true,
+    barrierColor: Colors.black.withAlpha(110),
+    builder: (_) {
+      Widget sheet = Builder(builder: (ctx) {
+        final c = AppColors.of(ctx);
+        return Container(
+          constraints:
+              BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * maxHeightFactor),
+          decoration: BoxDecoration(
+            color: c.surface,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
+          ),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    margin: const EdgeInsets.only(top: 8),
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: c.textTertiary.withAlpha(110),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: EdgeInsets.fromLTRB(20, 14, 20, subtitle == null ? 12 : 4),
+                  child: Text(title,
+                      style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: c.text)),
+                ),
+                if (subtitle != null)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                    child: Text(subtitle,
+                        style: TextStyle(fontSize: 13, color: c.textSecondary)),
+                  ),
+                Flexible(child: child),
+                const SizedBox(height: 8),
+              ],
+            ),
+          ),
+        );
+      });
+      if (forceDark) sheet = Theme(data: buildTheme(AppColors.dark), child: sheet);
+      return sheet;
+    },
+  );
+}
+
+/// 弹窗里的一个选项：选中 = 浅橙底 + 橙字 + 对勾
+class SheetOption extends StatelessWidget {
+  final String title;
+  final String? subtitle;
+  final bool selected;
+  final VoidCallback? onTap;
+  const SheetOption(
+      {super.key, required this.title, this.subtitle, this.selected = false, this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AppColors.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Material(
+        color: selected ? c.accentSoft : Colors.transparent,
+        borderRadius: BorderRadius.circular(12),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap == null
+              ? null
+              : () {
+                  HapticFeedback.selectionClick();
+                  onTap!();
+                },
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+                            color: selected ? kAccent : c.text,
+                          )),
+                      if (subtitle != null && subtitle!.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(subtitle!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 12, color: c.textSecondary)),
+                      ],
+                    ],
+                  ),
+                ),
+                if (selected) const Icon(Icons.check_rounded, size: 20, color: kAccent),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// 海报网格：腾讯视频式 3 列竖版海报（2:3）+ 两行字
 SliverGridDelegate posterGridDelegate(BuildContext context) {
   final w = (MediaQuery.of(context).size.width - 32 - 20) / 3;
@@ -1084,42 +1211,31 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   void _pickSource() {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.transparent,
-      builder: (_) => Container(
-        decoration: BoxDecoration(
-          color: Theme.of(context).scaffoldBackgroundColor,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-        ),
-        child: ListView(
-          shrinkWrap: true,
-          children: [
-            const Padding(
-              padding: EdgeInsets.all(16),
-              child: Text('选择片源', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
-            ),
-            ListTile(
-              title: const Text('全部源'),
-              trailing: _onlySource == null ? const Icon(Icons.check, color: kAccent) : null,
+    showAppSheet(
+      context,
+      title: '选择片源',
+      child: ListView(
+        shrinkWrap: true,
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+        children: [
+            SheetOption(
+              title: '全部源',
+              selected: _onlySource == null,
               onTap: () {
                 Navigator.pop(context);
                 setState(() => _onlySource = null);
               },
             ),
             for (final s in _sources)
-              ListTile(
-                title: Text(s['name']!),
-                trailing:
-                    _onlySource == s['name'] ? const Icon(Icons.check, color: kAccent) : null,
+              SheetOption(
+                title: s['name']!,
+                selected: _onlySource == s['name'],
                 onTap: () {
                   Navigator.pop(context);
                   setState(() => _onlySource = s['name']);
                 },
               ),
-            const SizedBox(height: 16),
-          ],
-        ),
+        ],
       ),
     );
   }
@@ -1566,26 +1682,17 @@ class _HomeFeedPageState extends State<HomeFeedPage> {
   }
 
   void _switchSource() {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.transparent,
-      builder: (_) => Container(
-        decoration: BoxDecoration(
-          color: Theme.of(context).scaffoldBackgroundColor,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-        ),
-        child: ListView(
-          shrinkWrap: true,
-          children: [
-            const Padding(
-              padding: EdgeInsets.all(16),
-              child: Text('切换片源', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
-            ),
+    showAppSheet(
+      context,
+      title: '切换片源',
+      child: ListView(
+        shrinkWrap: true,
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+        children: [
             for (final s in _sources)
-              ListTile(
-                title: Text(s['name']!),
-                trailing:
-                    s['name'] == _sourceName ? const Icon(Icons.check, color: kAccent) : null,
+              SheetOption(
+                title: s['name']!,
+                selected: s['name'] == _sourceName,
                 onTap: () async {
                   Navigator.pop(context);
                   final prefs = await SharedPreferences.getInstance();
@@ -1594,9 +1701,7 @@ class _HomeFeedPageState extends State<HomeFeedPage> {
                   _loadFeed();
                 },
               ),
-            const SizedBox(height: 16),
-          ],
-        ),
+        ],
       ),
     );
   }
@@ -3142,28 +3247,14 @@ class _PlayerPageState extends State<PlayerPage> {
   void _showEpisodes() {
     if (widget.lines.isEmpty) return;
     final eps = widget.lines[widget.lineIndex].episodes;
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.transparent,
-      isScrollControlled: true,
-      builder: (_) => Container(
-        constraints:
-            BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.6),
-        decoration: BoxDecoration(
-          color: Theme.of(context).scaffoldBackgroundColor,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Padding(
-              padding: EdgeInsets.all(16),
-              child: Text('选集', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
-            ),
-            Flexible(
-              child: GridView.builder(
+    showAppSheet(
+      context,
+      title: '选集',
+      forceDark: true,
+      maxHeightFactor: 0.6,
+      child: GridView.builder(
                 shrinkWrap: true,
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
                 gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
                   crossAxisCount: 5,
                   childAspectRatio: 2.4,
@@ -3192,8 +3283,8 @@ class _PlayerPageState extends State<PlayerPage> {
                     child: Container(
                       alignment: Alignment.center,
                       decoration: BoxDecoration(
-                        color: current ? kAccent : const Color(0xFF1E1E1E),
-                        borderRadius: BorderRadius.circular(8),
+                        color: current ? kAccent : AppColors.of(context).surfaceAlt,
+                        borderRadius: BorderRadius.circular(10),
                       ),
                       child: Text(
                         eps[i].name,
@@ -3201,7 +3292,7 @@ class _PlayerPageState extends State<PlayerPage> {
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 12,
-                          color: Colors.white,
+                          color: current ? Colors.white : AppColors.of(context).text,
                           fontWeight:
                               current ? FontWeight.bold : FontWeight.normal,
                         ),
@@ -3209,10 +3300,6 @@ class _PlayerPageState extends State<PlayerPage> {
                     ),
                   );
                 },
-              ),
-            ),
-          ],
-        ),
       ),
     );
   }
@@ -3221,34 +3308,20 @@ class _PlayerPageState extends State<PlayerPage> {
   void _showLines() {
     if (widget.lines.isEmpty) return;
     final curEpName = _episode?.name ?? '';
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.transparent,
-      builder: (_) => Container(
-        decoration: BoxDecoration(
-          color: Theme.of(context).scaffoldBackgroundColor,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-        ),
-        child: ListView(
-          shrinkWrap: true,
-          children: [
-            const Padding(
-              padding: EdgeInsets.all(16),
-              child:
-                  Text('画质 · 线路', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
-            ),
-            const Padding(
-              padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
-              child: Text('不同线路对应不同片源与清晰度，播不了就换一条',
-                  style: TextStyle(color: Colors.grey, fontSize: 13)),
-            ),
+    showAppSheet(
+      context,
+      title: '画质 · 线路',
+      subtitle: '不同线路对应不同片源与清晰度，播不了就换一条',
+      forceDark: true,
+      child: ListView(
+        shrinkWrap: true,
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+        children: [
             for (var i = 0; i < widget.lines.length; i++)
-              ListTile(
-                title: Text(widget.lines[i].name),
-                subtitle: Text(_lineQuality(i)),
-                trailing: i == widget.lineIndex
-                    ? const Icon(Icons.check, color: kAccent)
-                    : null,
+              SheetOption(
+                title: widget.lines[i].name,
+                subtitle: _lineQuality(i),
+                selected: i == widget.lineIndex,
                 onTap: () {
                   Navigator.pop(context);
                   if (i == widget.lineIndex) return;
@@ -3274,9 +3347,7 @@ class _PlayerPageState extends State<PlayerPage> {
                   );
                 },
               ),
-            const SizedBox(height: 16),
-          ],
-        ),
+        ],
       ),
     );
   }
