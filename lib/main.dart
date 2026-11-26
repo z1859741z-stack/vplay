@@ -189,24 +189,42 @@ ThemeData buildTheme(AppColors c) {
 /// 让某个 tab 跳过去（首页搜索框点了 → 跳到搜索 tab）
 final navRequest = ValueNotifier<int?>(null);
 
-/// 磨砂玻璃容器
-Widget glassBox({required Widget child, double radius = 24, double opacity = 0.18, Color tint = Colors.white}) {
-  // 真液态玻璃：shader 折射 + 色散 + 高光，不是普通模糊盒子
-  final alpha = (opacity * 255).round().clamp(20, 140);
-  return AdaptiveGlass(
-    shape: LiquidRoundedRectangle(borderRadius: radius),
-    quality: GlassQuality.premium,
-    settings: LiquidGlassSettings(
-      thickness: 20,
-      blur: 3,
-      refractiveIndex: 1.3,
-      chromaticAberration: 0.012,
-      saturation: 1.4,
-      lightIntensity: 0.75,
-      glassColor: tint.withAlpha(alpha),
-    ),
-    child: child,
+/// 液态玻璃设置：深浅模式各一套，调得克制——低色散、低高光，保证上面的字清楚
+LiquidGlassSettings glassSettings(AppColors c, {Color? tint, int? alpha}) {
+  return LiquidGlassSettings(
+    thickness: 16,
+    blur: c.isDark ? 4 : 6,
+    refractiveIndex: 1.2,
+    chromaticAberration: 0.004,
+    saturation: 1.1,
+    lightIntensity: c.isDark ? 0.45 : 0.6,
+    glassColor: (tint ?? c.glassTint).withAlpha(alpha ?? c.glassAlpha),
   );
+}
+
+/// 玻璃描边：一根极细的线，浅色模式下让玻璃和底色分得开
+Color glassStroke(AppColors c) =>
+    c.isDark ? Colors.white.withAlpha(18) : Colors.black.withAlpha(14);
+
+/// 磨砂玻璃容器（tint 不传 = 跟随深浅模式的中性玻璃）
+Widget glassBox({required Widget child, double radius = 24, double? opacity, Color? tint}) {
+  return Builder(builder: (context) {
+    final c = AppColors.of(context);
+    final alpha = opacity == null ? null : (opacity * 255).round().clamp(20, 140);
+    return DecoratedBox(
+      position: DecorationPosition.foreground,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(radius),
+        border: Border.all(color: glassStroke(c), width: 0.5),
+      ),
+      child: AdaptiveGlass(
+        shape: LiquidRoundedRectangle(borderRadius: radius),
+        quality: GlassQuality.premium,
+        settings: glassSettings(c, tint: tint, alpha: alpha),
+        child: child,
+      ),
+    );
+  });
 }
 
 /// 圆形玻璃按钮（顶栏返回、收藏、设置等）
@@ -237,17 +255,20 @@ Widget glassCircleButton({
 /// 玻璃风筛选芯片（选中=橙色玻璃）
 Widget glassChip(String label,
     {bool selected = false, VoidCallback? onTap, Widget? icon}) {
+  return Builder(builder: (context) {
+  final c = AppColors.of(context);
   return GlassChip(
     label: label,
     icon: icon,
     selected: selected,
-    selectedColor: kAccent.withAlpha(150),
+    selectedColor: kAccent.withAlpha(c.isDark ? 170 : 210),
     useOwnLayer: true,
     quality: GlassQuality.standard,
+    settings: glassSettings(c),
     labelStyle: TextStyle(
       fontSize: 13,
-      fontWeight: selected ? FontWeight.bold : FontWeight.normal,
-      color: selected ? Colors.white : null,
+      fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+      color: selected ? Colors.white : c.text,
     ),
     onTap: onTap == null
         ? null
@@ -256,6 +277,7 @@ Widget glassChip(String label,
             onTap();
           },
   );
+  });
 }
 
 /// 玻璃顶栏：左侧大标题，右侧圆形玻璃按钮；二级页自动带返回
@@ -1363,10 +1385,10 @@ class _MainNavState extends State<MainNav> {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final c = AppColors.of(context);
     // 纯平底色：深色 #0F0F12 / 浅色 #F6F6F8，不再有暖橙渐变光
     return Scaffold(
-      backgroundColor: AppColors.of(context).bg,
+      backgroundColor: c.bg,
       body: Stack(
         children: [
           Positioned.fill(
@@ -1400,9 +1422,10 @@ class _MainNavState extends State<MainNav> {
                 barHeight: 62,
                 selectedIconColor: kAccent,
                 selectedLabelColor: kAccent,
-                unselectedIconColor: isDark ? Colors.white70 : Colors.black54,
-                unselectedLabelColor: isDark ? Colors.white70 : Colors.black54,
-                indicatorColor: kAccent.withAlpha(40),
+                unselectedIconColor: c.textSecondary,
+                unselectedLabelColor: c.textSecondary,
+                indicatorColor: c.isDark ? Colors.white.withAlpha(20) : Colors.black.withAlpha(10),
+                settings: glassSettings(c, alpha: c.isDark ? 40 : 170),
                 tabs: [
                   for (var i = 0; i < 5; i++)
                     GlassTab(icon: Icon(_icons[i]), label: _labels[i]),
