@@ -41,40 +41,8 @@ class VPlayApp extends StatelessWidget {
           title: '影搜',
           debugShowCheckedModeBanner: false,
           themeMode: mode,
-          theme: ThemeData.light().copyWith(
-            scaffoldBackgroundColor: const Color(0xFFF5F5F5),
-            appBarTheme: const AppBarTheme(
-              backgroundColor: Color(0xFFF5F5F5),
-              foregroundColor: Colors.black,
-              elevation: 0,
-            ),
-            colorScheme: const ColorScheme.light(
-              primary: kAccent,
-              secondary: kAccent,
-              secondaryContainer: Color(0xFFFFE2CC),
-              onSecondaryContainer: Color(0xFF8A3A00),
-            ),
-            filledButtonTheme: FilledButtonThemeData(
-              style: FilledButton.styleFrom(foregroundColor: Colors.white),
-            ),
-          ),
-          darkTheme: ThemeData.dark().copyWith(
-            scaffoldBackgroundColor: kBg,
-            appBarTheme: const AppBarTheme(
-              backgroundColor: kBg,
-              foregroundColor: Colors.white,
-              elevation: 0,
-            ),
-            colorScheme: const ColorScheme.dark(
-              primary: kAccent,
-              secondary: kAccent,
-              secondaryContainer: Color(0xFF3D1C00),
-              onSecondaryContainer: kAccentLight,
-            ),
-            filledButtonTheme: FilledButtonThemeData(
-              style: FilledButton.styleFrom(foregroundColor: Colors.white),
-            ),
-          ),
+          theme: buildTheme(AppColors.light),
+          darkTheme: buildTheme(AppColors.dark),
           home: const MainNav(),
         );
       },
@@ -84,10 +52,139 @@ class VPlayApp extends StatelessWidget {
 
 // ---------- 液态玻璃风 ----------
 
-/// 腾讯视频同款橙色主色
+/// 腾讯视频同款橙色主色（克制使用：选中态、主按钮、角标）
 const kAccent = Color(0xFFFF6A00);
 const kAccentLight = Color(0xFFFF8F3F);
-const kBg = Color(0xFF0E0E11);
+
+/// 深浅两套配色统一在这里定义，各页面只取 AppColors.of(context)
+class AppColors {
+  final Brightness brightness;
+  final Color bg; // 页面底色（纯平，无渐变）
+  final Color surface; // 卡片 / 分组 / 弹窗
+  final Color surfaceAlt; // 次级块：占位、未选中的选集格子、标签
+  final Color text; // 主文字
+  final Color textSecondary; // 次要文字
+  final Color textTertiary; // 更弱：提示、版本号
+  final Color divider; // 细分隔线
+  final Color glassTint; // 玻璃底色
+  final int glassAlpha; // 玻璃底色透明度
+  final Color accentSoft; // 主色浅底（选中格子底色）
+
+  const AppColors({
+    required this.brightness,
+    required this.bg,
+    required this.surface,
+    required this.surfaceAlt,
+    required this.text,
+    required this.textSecondary,
+    required this.textTertiary,
+    required this.divider,
+    required this.glassTint,
+    required this.glassAlpha,
+    required this.accentSoft,
+  });
+
+  bool get isDark => brightness == Brightness.dark;
+
+  static const dark = AppColors(
+    brightness: Brightness.dark,
+    bg: Color(0xFF0F0F12),
+    surface: Color(0xFF1A1A1F),
+    surfaceAlt: Color(0xFF24242A),
+    text: Color(0xFFF2F2F5),
+    textSecondary: Color(0xFF8E8E96),
+    textTertiary: Color(0xFF5E5E66),
+    divider: Color(0xFF2A2A31),
+    glassTint: Color(0xFFFFFFFF),
+    glassAlpha: 22,
+    accentSoft: Color(0x33FF6A00),
+  );
+
+  static const light = AppColors(
+    brightness: Brightness.light,
+    bg: Color(0xFFF6F6F8),
+    surface: Color(0xFFFFFFFF),
+    surfaceAlt: Color(0xFFEDEDF0),
+    text: Color(0xFF141418),
+    textSecondary: Color(0xFF6E6E76),
+    textTertiary: Color(0xFFA2A2AA),
+    divider: Color(0xFFE6E6EA),
+    glassTint: Color(0xFFFFFFFF),
+    glassAlpha: 150,
+    accentSoft: Color(0x1FFF6A00),
+  );
+
+  static AppColors of(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark ? dark : light;
+}
+
+ThemeData buildTheme(AppColors c) {
+  final scheme = ColorScheme(
+    brightness: c.brightness,
+    primary: kAccent,
+    onPrimary: Colors.white,
+    secondary: kAccent,
+    onSecondary: Colors.white,
+    secondaryContainer: c.accentSoft,
+    onSecondaryContainer: c.isDark ? kAccentLight : const Color(0xFFB34A00),
+    error: const Color(0xFFE5484D),
+    onError: Colors.white,
+    surface: c.surface,
+    onSurface: c.text,
+    onSurfaceVariant: c.textSecondary,
+    surfaceContainerHighest: c.surfaceAlt,
+    outline: c.textTertiary,
+    outlineVariant: c.divider,
+  );
+  return ThemeData(
+    useMaterial3: true,
+    brightness: c.brightness,
+    colorScheme: scheme,
+    scaffoldBackgroundColor: c.bg,
+    canvasColor: c.bg,
+    splashFactory: NoSplash.splashFactory,
+    highlightColor: c.text.withAlpha(12),
+    appBarTheme: AppBarTheme(
+      backgroundColor: c.bg,
+      foregroundColor: c.text,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      scrolledUnderElevation: 0,
+    ),
+    dividerTheme: DividerThemeData(color: c.divider, thickness: 0.5, space: 0.5),
+    listTileTheme: ListTileThemeData(
+      iconColor: c.textSecondary,
+      textColor: c.text,
+      subtitleTextStyle: TextStyle(fontSize: 12, color: c.textSecondary),
+    ),
+    iconTheme: IconThemeData(color: c.text),
+    bottomSheetTheme: BottomSheetThemeData(
+      backgroundColor: c.surface,
+      surfaceTintColor: Colors.transparent,
+    ),
+    dialogTheme: DialogThemeData(
+      backgroundColor: c.surface,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+    ),
+    snackBarTheme: SnackBarThemeData(
+      behavior: SnackBarBehavior.floating,
+      backgroundColor: c.isDark ? const Color(0xFF2A2A31) : const Color(0xFF26262B),
+      contentTextStyle: const TextStyle(color: Colors.white),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+    ),
+    progressIndicatorTheme: const ProgressIndicatorThemeData(color: kAccent),
+    inputDecorationTheme: InputDecorationTheme(
+      hintStyle: TextStyle(color: c.textTertiary),
+    ),
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(backgroundColor: kAccent, foregroundColor: Colors.white),
+    ),
+    textButtonTheme: TextButtonThemeData(
+      style: TextButton.styleFrom(foregroundColor: kAccent),
+    ),
+  );
+}
 
 /// 让某个 tab 跳过去（首页搜索框点了 → 跳到搜索 tab）
 final navRequest = ValueNotifier<int?>(null);
@@ -221,7 +318,7 @@ SliverGridDelegate posterGridDelegate(BuildContext context) {
 
 /// 分区标题：粗标题 + 「更多 >」
 Widget sectionHeader(String title, {VoidCallback? onMore}) {
-  return Padding(
+  return Builder(builder: (context) => Padding(
     padding: const EdgeInsets.fromLTRB(16, 20, 12, 10),
     child: Row(
       children: [
@@ -231,19 +328,19 @@ Widget sectionHeader(String title, {VoidCallback? onMore}) {
           GestureDetector(
             onTap: onMore,
             behavior: HitTestBehavior.opaque,
-            child: const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
               child: Row(
                 children: [
-                  Text('更多', style: TextStyle(color: Colors.grey, fontSize: 13)),
-                  Icon(Icons.chevron_right, color: Colors.grey, size: 18),
+                  Text('更多', style: TextStyle(color: AppColors.of(context).textSecondary, fontSize: 13)),
+                  Icon(Icons.chevron_right, color: AppColors.of(context).textSecondary, size: 18),
                 ],
               ),
             ),
           ),
       ],
     ),
-  );
+  ));
 }
 
 /// 画质角标（从备注里找 4K/蓝光等，有才显示）
@@ -261,9 +358,11 @@ String badgeOf(Vod v) {
 }
 
 /// 海报占位（没图/图挂了）
-Widget posterPlaceholder({IconData icon = Icons.movie}) => Container(
-      color: const Color(0xFF242428),
-      child: Center(child: Icon(icon, size: 30, color: Colors.grey)),
+Widget posterPlaceholder({IconData icon = Icons.movie}) => Builder(
+      builder: (context) => Container(
+        color: AppColors.of(context).surfaceAlt,
+        child: Center(child: Icon(icon, size: 30, color: AppColors.of(context).textTertiary)),
+      ),
     );
 
 /// 统一的海报卡片：腾讯视频式 2:3 竖版海报，右下角备注（更新至第X集/评分），
@@ -337,7 +436,7 @@ class VodCard extends StatelessWidget {
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                         decoration: const BoxDecoration(
-                          gradient: LinearGradient(colors: [kAccentLight, kAccent]),
+                          color: kAccent,
                           borderRadius: BorderRadius.only(bottomLeft: Radius.circular(8)),
                         ),
                         child: Text(
@@ -366,7 +465,7 @@ class VodCard extends StatelessWidget {
             [vod.year, vod.area].where((e) => e.isNotEmpty).join(' · '),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontSize: 11, color: Colors.grey),
+            style: TextStyle(fontSize: 11, color: AppColors.of(context).textSecondary),
           ),
         ],
       ),
@@ -1149,7 +1248,7 @@ class _SearchPageState extends State<SearchPage> {
                       await prefs.remove('search_history');
                       setState(() => _history = []);
                     },
-                    child: const Text('清空', style: TextStyle(color: Colors.grey, fontSize: 13)),
+                    child: Text('清空', style: TextStyle(color: AppColors.of(context).textSecondary, fontSize: 13)),
                   ),
                 ],
               ),
@@ -1175,7 +1274,7 @@ class _SearchPageState extends State<SearchPage> {
           if (_status.isNotEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 4),
-              child: Text(_status, style: const TextStyle(color: Colors.grey)),
+              child: Text(_status, style: TextStyle(color: AppColors.of(context).textSecondary)),
             ),
           Expanded(
             child: _searching
@@ -1184,7 +1283,7 @@ class _SearchPageState extends State<SearchPage> {
                     ? Center(
                         child: Text(
                           _results.isEmpty ? '搜片名开始看' : '这个类型下没结果，换个类型试试',
-                          style: const TextStyle(color: Colors.grey),
+                          style: TextStyle(color: AppColors.of(context).textSecondary),
                         ),
                       )
                     : GridView.builder(
@@ -1265,24 +1364,11 @@ class _MainNavState extends State<MainNav> {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    // 纯平底色：深色 #0F0F12 / 浅色 #F6F6F8，不再有暖橙渐变光
     return Scaffold(
+      backgroundColor: AppColors.of(context).bg,
       body: Stack(
         children: [
-          // 腾讯视频式深色底：顶部一抹暖橙光，玻璃才有东西可折
-          Positioned.fill(
-            child: Container(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: isDark
-                      ? const [Color(0xFF2A1708), Color(0xFF121214), Color(0xFF0B0B0D)]
-                      : const [Color(0xFFFFF1E6), Color(0xFFF7F7F8), Color(0xFFFFFFFF)],
-                  stops: const [0.0, 0.35, 1.0],
-                ),
-              ),
-            ),
-          ),
           Positioned.fill(
             child: PageView(
               controller: _pageController,
@@ -1591,12 +1677,12 @@ class _HomeFeedPageState extends State<HomeFeedPage> {
     final items = _channelItems(c);
     if (items.isEmpty) {
       return [
-        const SliverToBoxAdapter(
+        SliverToBoxAdapter(
           child: Padding(
-            padding: EdgeInsets.only(top: 120),
+            padding: const EdgeInsets.only(top: 120),
             child: Center(
               child: Text('这个频道暂时没有内容，加载更多或换个源试试',
-                  style: TextStyle(color: Colors.grey)),
+                  style: TextStyle(color: AppColors.of(context).textSecondary)),
             ),
           ),
         ),
@@ -1672,16 +1758,16 @@ class _HomeFeedPageState extends State<HomeFeedPage> {
                   },
                   child: glassBox(
                     radius: 20,
-                    child: const Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                       child: Row(
                         children: [
-                          Icon(Icons.search, size: 18, color: Colors.grey),
-                          SizedBox(width: 6),
+                          Icon(Icons.search, size: 18, color: AppColors.of(context).textSecondary),
+                          const SizedBox(width: 6),
                           Expanded(
                             child: Text('搜片名、剧名',
                                 maxLines: 1,
-                                style: TextStyle(color: Colors.grey, fontSize: 14)),
+                                style: TextStyle(color: AppColors.of(context).textSecondary, fontSize: 14)),
                           ),
                         ],
                       ),
@@ -1718,8 +1804,8 @@ class _HomeFeedPageState extends State<HomeFeedPage> {
                             fontSize: i == _channel ? 19 : 16,
                             fontWeight: i == _channel ? FontWeight.w800 : FontWeight.w500,
                             color: i == _channel
-                                ? (isDark ? Colors.white : Colors.black)
-                                : Colors.grey,
+                                ? AppColors.of(context).text
+                                : AppColors.of(context).textSecondary,
                           ),
                           child: Text(_channels[i]),
                         ),
@@ -1770,12 +1856,12 @@ class _HomeFeedPageState extends State<HomeFeedPage> {
                         ),
                       )
                     else if (_sections.isEmpty)
-                      const SliverToBoxAdapter(
+                      SliverToBoxAdapter(
                         child: Padding(
-                          padding: EdgeInsets.only(top: 120),
+                          padding: const EdgeInsets.only(top: 120),
                           child: Center(
                             child: Text('这个源暂时没有内容，换个源试试',
-                                style: TextStyle(color: Colors.grey)),
+                                style: TextStyle(color: AppColors.of(context).textSecondary)),
                           ),
                         ),
                       )
@@ -1868,7 +1954,7 @@ class _SectionListPageState extends State<SectionListPage> {
       body: _loading
           ? const Center(child: CircularProgressIndicator(color: kAccent))
           : _items.isEmpty
-              ? const Center(child: Text('没有更多了', style: TextStyle(color: Colors.grey)))
+              ? Center(child: Text('没有更多了', style: TextStyle(color: AppColors.of(context).textSecondary)))
               : GridView.builder(
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
                   gridDelegate: posterGridDelegate(context),
@@ -1940,8 +2026,8 @@ class DiscoverPage extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 24),
-            const Text('点一个分类，直接看该类型的最新推荐',
-                style: TextStyle(color: Colors.grey, fontSize: 13)),
+            Text('点一个分类，直接看该类型的最新推荐',
+                style: TextStyle(color: AppColors.of(context).textSecondary, fontSize: 13)),
           ],
         ),
       ),
@@ -1978,9 +2064,9 @@ class _FavoritesPageState extends State<FavoritesPage> {
       backgroundColor: Colors.transparent,
       appBar: const GlassTopBar(title: '收藏'),
       body: _favs.isEmpty
-          ? const Center(
+          ? Center(
               child: Text('还没有收藏，看到喜欢的片点右上角的心',
-                  style: TextStyle(color: Colors.grey)),
+                  style: TextStyle(color: AppColors.of(context).textSecondary)),
             )
           : GridView.builder(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 110),
@@ -2097,8 +2183,8 @@ class _ProfilePageState extends State<ProfilePage> {
             },
           ),
           const SizedBox(height: 16),
-          const Center(
-            child: Text('影搜 v1.0 · 片源来自公开采集站', style: TextStyle(color: Colors.grey, fontSize: 12)),
+          Center(
+            child: Text('影搜 v1.0 · 片源来自公开采集站', style: TextStyle(color: AppColors.of(context).textSecondary, fontSize: 12)),
           ),
         ],
       ),
@@ -2212,7 +2298,7 @@ class _DetailPageState extends State<DetailPage> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
-        color: isDark ? Colors.white.withAlpha(28) : Colors.black.withAlpha(18),
+        color: AppColors.of(context).surfaceAlt,
         borderRadius: BorderRadius.circular(6),
       ),
       child: Text(t, style: const TextStyle(fontSize: 12)),
@@ -2311,7 +2397,7 @@ class _DetailPageState extends State<DetailPage> {
                             ].join(' · '),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(color: Colors.grey, fontSize: 12),
+                            style: TextStyle(color: AppColors.of(context).textSecondary, fontSize: 12),
                           ),
                         ],
                       ),
@@ -2411,13 +2497,13 @@ class _DetailPageState extends State<DetailPage> {
                                 style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
                             const Spacer(),
                             Text(_blurbExpanded ? '收起' : '展开',
-                                style: const TextStyle(color: Colors.grey, fontSize: 12)),
+                                style: TextStyle(color: AppColors.of(context).textSecondary, fontSize: 12)),
                             Icon(
                                 _blurbExpanded
                                     ? Icons.keyboard_arrow_up
                                     : Icons.keyboard_arrow_down,
                                 size: 16,
-                                color: Colors.grey),
+                                color: AppColors.of(context).textSecondary),
                           ],
                         ),
                         const SizedBox(height: 6),
@@ -2426,7 +2512,7 @@ class _DetailPageState extends State<DetailPage> {
                           maxLines: _blurbExpanded ? null : 3,
                           overflow:
                               _blurbExpanded ? TextOverflow.visible : TextOverflow.ellipsis,
-                          style: const TextStyle(color: Colors.grey, height: 1.5),
+                          style: TextStyle(color: AppColors.of(context).textSecondary, height: 1.5),
                         ),
                       ],
                     ),
@@ -2470,7 +2556,7 @@ class _DetailPageState extends State<DetailPage> {
                         style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
                     const SizedBox(width: 8),
                     Text('共 ${line.episodes.length} 集',
-                        style: const TextStyle(color: Colors.grey, fontSize: 13)),
+                        style: TextStyle(color: AppColors.of(context).textSecondary, fontSize: 13)),
                   ],
                 ),
               ),
@@ -2495,17 +2581,9 @@ class _DetailPageState extends State<DetailPage> {
                         padding: const EdgeInsets.symmetric(horizontal: 4),
                         decoration: BoxDecoration(
                           color: isResume
-                              ? kAccent.withAlpha(isDark ? 60 : 40)
-                              : (isDark
-                                  ? Colors.white.withAlpha(20)
-                                  : Colors.black.withAlpha(12)),
-                          border: Border.all(
-                            color: isResume
-                                ? kAccent
-                                : (isDark
-                                    ? Colors.white.withAlpha(30)
-                                    : Colors.black.withAlpha(20)),
-                          ),
+                              ? AppColors.of(context).accentSoft
+                              : AppColors.of(context).surfaceAlt,
+                          border: isResume ? Border.all(color: kAccent, width: 1) : null,
                           borderRadius: BorderRadius.circular(10),
                         ),
                         child: Text(
@@ -2640,7 +2718,7 @@ class _SourcesPageState extends State<SourcesPage> {
       body: ListView(
         padding: const EdgeInsets.all(12),
         children: [
-          Text(_updatedAt, style: const TextStyle(color: Colors.grey)),
+          Text(_updatedAt, style: TextStyle(color: AppColors.of(context).textSecondary)),
           const SizedBox(height: 8),
           FilledButton(
             onPressed: _refreshing ? null : _refreshRemote,
@@ -2651,7 +2729,7 @@ class _SourcesPageState extends State<SourcesPage> {
           for (final s in _base)
             SwitchListTile(
               title: Text(s['name']!),
-              subtitle: Text(s['url']!, style: const TextStyle(fontSize: 11, color: Colors.grey)),
+              subtitle: Text(s['url']!, style: TextStyle(fontSize: 11, color: AppColors.of(context).textSecondary)),
               value: !_disabled.contains(s['url']),
               onChanged: (v) => _toggle(s['url']!, v),
             ),
@@ -2660,7 +2738,7 @@ class _SourcesPageState extends State<SourcesPage> {
           for (final s in _custom)
             ListTile(
               title: Text(s['name']!),
-              subtitle: Text(s['url']!, style: const TextStyle(fontSize: 11, color: Colors.grey)),
+              subtitle: Text(s['url']!, style: TextStyle(fontSize: 11, color: AppColors.of(context).textSecondary)),
               trailing: IconButton(
                 icon: const Icon(Icons.delete),
                 onPressed: () => _removeCustom(s['url']!),
@@ -2687,9 +2765,9 @@ class _SourcesPageState extends State<SourcesPage> {
           const SizedBox(height: 8),
           OutlinedButton(onPressed: _addCustom, child: const Text('添加')),
           const SizedBox(height: 8),
-          const Text(
+          Text(
             '源地址是苹果 CMS 的接口地址，一般以 /api.php/provide/vod/ 结尾。',
-            style: TextStyle(color: Colors.grey, fontSize: 12),
+            style: TextStyle(color: AppColors.of(context).textSecondary, fontSize: 12),
           ),
         ],
       ),
