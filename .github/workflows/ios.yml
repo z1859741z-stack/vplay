@@ -5,6 +5,9 @@ on:
     branches: [diangong]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: macos-26
@@ -46,3 +49,10 @@ jobs:
         with:
           name: DiangongShuati-unsigned.ipa
           path: DiangongShuati-unsigned.ipa
+
+      - name: Publish IPA to release (diangong-build)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view diangong-build >/dev/null 2>&1 || gh release create diangong-build --target diangong --title "电工刷题 最新构建" --notes "未签名 IPA" --prerelease
+          gh release upload diangong-build DiangongShuati-unsigned.ipa --clobber
