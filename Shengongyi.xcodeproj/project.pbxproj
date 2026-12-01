@@ -93,7 +93,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.z1859741z.shengongyi;
+				PRODUCT_BUNDLE_IDENTIFIER = com.z1859741z.diangongshuati;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SWIFT_EMBED_LIBRARIES_WITH_INSTALL = YES;
@@ -114,7 +114,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.z1859741z.shengongyi;
+				PRODUCT_BUNDLE_IDENTIFIER = com.z1859741z.diangongshuati;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SWIFT_EMBED_LIBRARIES_WITH_INSTALL = YES;

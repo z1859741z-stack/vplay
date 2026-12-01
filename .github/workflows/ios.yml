@@ -2,7 +2,7 @@ name: iOS Build
 
 on:
   push:
-    branches: [main, master]
+    branches: [diangong]
   workflow_dispatch:
 
 jobs:
@@ -35,14 +35,14 @@ jobs:
           APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)
           echo "App: $APP"
           test -n "$APP"
-          rm -rf Payload Shengongyi-unsigned.ipa
+          rm -rf Payload DiangongShuati-unsigned.ipa
           mkdir -p Payload
           cp -r "$APP" Payload/
-          zip -r Shengongyi-unsigned.ipa Payload
-          ls -lh Shengongyi-unsigned.ipa
+          zip -r DiangongShuati-unsigned.ipa Payload
+          ls -lh DiangongShuati-unsigned.ipa
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Shengongyi-unsigned-ipa
-          path: Shengongyi-unsigned.ipa
+          name: DiangongShuati-unsigned.ipa
+          path: DiangongShuati-unsigned.ipa

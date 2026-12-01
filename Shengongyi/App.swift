@@ -8,7 +8,7 @@ struct ShengongyiApp: App {
     var body: some Scene {
         WindowGroup {
             WebView()
-                .ignoresSafeArea()
+                
         }
     }
 }
@@ -20,7 +20,7 @@ struct WebView: UIViewRepresentable {
         let wv = WKWebView(frame: .zero, configuration: config)
         wv.scrollView.bounces = false
         wv.isOpaque = false
-        wv.backgroundColor = UIColor(red: 0.14, green: 0.09, blue: 0.03, alpha: 1)
+        wv.backgroundColor = UIColor.systemBackground
         if let url = Bundle.main.url(forResource: "index", withExtension: "html") {
             wv.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
         }

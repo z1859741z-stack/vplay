@@ -10,7 +10,7 @@ PROJ_DIR = os.path.join(ROOT, "Shengongyi.xcodeproj")
 SCHEME_DIR = os.path.join(PROJ_DIR, "xcshareddata", "xcschemes")
 
 TARGET_NAME = "Shengongyi"
-BUNDLE_ID = "com.z1859741z.shengongyi"
+BUNDLE_ID = "com.z1859741z.diangongshuati"
 
 
 def uid(key: str) -> str:
@@ -130,7 +130,7 @@ def main():
 \t\t\t\t\t"@executable_path/Frameworks",
 \t\t\t\t);
 \t\t\t\tMARKETING_VERSION = 1.0;
-\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = com.z1859741z.shengongyi;
+\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = com.z1859741z.diangongshuati;
 \t\t\t\tPRODUCT_NAME = "$(TARGET_NAME)";
 \t\t\t\tSDKROOT = iphoneos;
 \t\t\t\tSWIFT_EMBED_LIBRARIES_WITH_INSTALL = YES;
