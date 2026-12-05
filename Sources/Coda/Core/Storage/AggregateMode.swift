@@ -44,7 +44,7 @@ final class AggregateMode: ObservableObject {
     /// Saved order first; platforms added later go to the end.
     nonisolated static func normalized(_ saved: [String]) -> [MusicProvider] {
         var result: [MusicProvider] = []
-        for provider in saved.compactMap(MusicProvider.init(rawValue:)) where !result.contains(provider) {
+        for provider in saved.compactMap(MusicProvider.init(rawValue:)) where provider.isOffered && !result.contains(provider) {
             result.append(provider)
         }
         return result + MusicProvider.allCases.filter { !result.contains($0) }

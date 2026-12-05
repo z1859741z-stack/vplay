@@ -77,7 +77,7 @@ final class MusicAccountManager: ObservableObject {
 
     private let key = "music.savedAccounts.v1"
     private init() {
-        if let data = ProviderCredentialDefaults.shared.data(forKey: key), let saved = try? JSONDecoder().decode([MusicAccount].self, from: data) { accounts = saved }
+        if let data = ProviderCredentialDefaults.shared.data(forKey: key), let saved = try? JSONDecoder().decode([MusicAccount].self, from: data) { accounts = saved.filter { $0.provider.isOffered } }
     }
     var currentID: String? {
         let account = AccountStore.shared
@@ -141,7 +141,10 @@ final class MusicAccountManager: ObservableObject {
               let transfer = try? JSONDecoder().decode(LoginTransfer.self, from: Data(text.utf8)),
               transfer.format == "coda-login", transfer.version == 1,
               !transfer.accounts.isEmpty, transfer.accounts.count <= 100 else { throw TransferError.invalid }
-        return transfer
+        // Coda 汽水 keeps only 汽水音乐 accounts from a Coda login export.
+        let offered = transfer.accounts.filter { $0.provider.isOffered }
+        guard !offered.isEmpty else { throw TransferError.invalid }
+        return LoginTransfer(format: transfer.format, version: transfer.version, accounts: offered)
     }
 
     /// Validate the entire payload before writing; importing never replaces the active session.

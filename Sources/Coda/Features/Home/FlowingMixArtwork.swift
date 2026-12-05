@@ -225,7 +225,7 @@ private final class MixCloudsView: PlatformView {
         flowing = true
         // Phases follow the clock: a card scrolled away and back carries on.
         // Each card has its own, so neighbours do not move in step.
-        let seed = Double((provider.flatMap { MusicProvider.allCases.firstIndex(of: $0) } ?? 0) * 2 + variant) * 3.7
+        let seed = Double((provider.flatMap { [MusicProvider.netease, .qq, .kugou, .qishui, .bodian].firstIndex(of: $0) } ?? 0) * 2 + variant) * 3.7
         let now = CACurrentMediaTime() + seed
         for (index, (cloud, layer)) in zip(MixCloud.all, clouds).enumerated() {
             let shift = Double(index) * 2.3

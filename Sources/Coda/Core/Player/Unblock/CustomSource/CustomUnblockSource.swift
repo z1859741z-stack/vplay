@@ -14,9 +14,8 @@ struct CustomUnblockSource: UnblockSource {
     /// Streams below this are previews or placeholders, not the track.
     static let minimumBitrate: Double = 96_000
 
-    func isAvailable() async -> Bool {
-        await CustomSourceStore.shared.hasEnabledSources
-    }
+    /// Custom (LX) sources are removed from Coda 汽水.
+    func isAvailable() async -> Bool { false }
 
     func isSignedIn() async -> Bool { false }
 

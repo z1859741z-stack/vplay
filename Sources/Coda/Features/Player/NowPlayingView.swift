@@ -1655,7 +1655,8 @@ struct NowPlayingTrackMoreMenu: View {
             Divider()
         }
         PlaybackPlatformMenu(track: track)
-        playbackSourceButton
+        // 音源优选 compares against custom sources, which Coda 汽水 does not have.
+        if UnblockResolver.allowsUnblock { playbackSourceButton }
         LyricsSourceMenu()
         if showsLyricsAdjustment {
             lyricsTimingControls
@@ -1719,7 +1720,8 @@ struct NowPlayingTrackMoreMenu: View {
 
         Divider()
         PlaybackPlatformMenu(track: track)
-        playbackSourceButton
+        // 音源优选 compares against custom sources, which Coda 汽水 does not have.
+        if UnblockResolver.allowsUnblock { playbackSourceButton }
         LyricsSourceMenu()
         if showsLyricsAdjustment {
             lyricsTimingControls

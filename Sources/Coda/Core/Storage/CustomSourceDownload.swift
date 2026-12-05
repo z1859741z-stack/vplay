@@ -11,7 +11,7 @@ enum CustomSourceDownload {
 
         var errorDescription: String? {
             switch self {
-            case .noSource: return String(localized: "请先在设置中导入并启用自定义音源")
+            case .noSource: return String(localized: "Coda 汽水不含自定义音源，原版的下载只通过自定义音源进行，因此暂不支持下载")
             case .unsupportedFormat: return String(localized: "音源返回的音频格式不支持下载")
             }
         }

@@ -6,6 +6,10 @@ import Security
 enum MusicProvider: String, Codable, CaseIterable, Identifiable {
     case netease, qq, kugou, qishui, bodian
     var id: String { rawValue }
+    /// Coda 汽水: only 汽水音乐 is offered. The other cases stay so saved data and
+    /// shared code still decode, but nothing lists, logs in to or searches them.
+    static var allCases: [MusicProvider] { [.qishui] }
+    var isOffered: Bool { Self.allCases.contains(self) }
     var supportsFavoriteChanges: Bool { supports(.favoriteChanges) }
     /// NetEase's playlistChanges covers track edits only; renaming is wired per platform.
     var supportsPlaylistRename: Bool { self != .netease && supports(.playlistChanges) }
@@ -22,7 +26,8 @@ final class MusicProviderContext: @unchecked Sendable {
     private var provider: MusicProvider
     init(provider: MusicProvider? = nil, defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        self.provider = provider ?? MusicProvider(rawValue: defaults.string(forKey: "music.provider") ?? "") ?? .netease
+        let saved = MusicProvider(rawValue: defaults.string(forKey: "music.provider") ?? "")
+        self.provider = provider ?? (saved?.isOffered == true ? saved! : .qishui)
     }
     private var revision = UUID()
     /// Aggregated loading talks to several platforms at once. Work inside a scope
@@ -52,6 +57,7 @@ final class MusicProviderContext: @unchecked Sendable {
     }
     var ticket: UUID { lock.withLock { revision } }
     func activate(_ value: MusicProvider) {
+        guard value.isOffered else { return }
         lock.withLock { provider = value; revision = UUID() }
         defaults.set(value.rawValue, forKey: "music.provider")
     }

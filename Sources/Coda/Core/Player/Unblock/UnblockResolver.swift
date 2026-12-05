@@ -26,6 +26,9 @@ enum UnblockResolver {
         var failures: [Failure] = []
     }
 
+    /// Off in Coda 汽水: playback uses only what 汽水音乐 grants the signed-in account.
+    static let allowsUnblock = false
+
     static let sourceTimeout: TimeInterval = 10
     /// Imported scripts load, search and call their own servers in turn.
     static let importedTimeout: TimeInterval = 25
@@ -46,6 +49,9 @@ enum UnblockResolver {
         excluding excluded: Set<AudioSourceID> = [],
         purpose: Purpose = .playback
     ) async -> Resolution {
+        // Coda 汽水: no gray-track unblocking. A song 汽水音乐 will not play in full
+        // for this account is not fetched from any other platform or script.
+        if !allowsUnblock { return Resolution(source: nil, attemptedSources: [], failures: []) }
         let query = UnblockQuery(track: track)
         let origin = AudioSourceID(platform: query.origin)
         var usable: [any UnblockSource] = []
@@ -82,6 +88,7 @@ enum UnblockResolver {
 
     /// The tiers the source serving a gray track offers, for the quality menu.
     static func qualityOptions(for track: Track, source id: AudioSourceID) async -> [AudioQualityOption] {
+        if !allowsUnblock { return [] }
         guard let source = (parallelSources + [lastSource]).first(where: { $0.id == id }) else { return [] }
         let options = (try? await source.qualityOptions(UnblockQuery(track: track))) ?? []
         return AudioQualityOption.unified(options)

@@ -82,7 +82,8 @@ final class CustomSourceStore: ObservableObject {
     }
 
     var enabledSources: [CustomSource] { sources.filter(\.isEnabled) }
-    var hasEnabledSources: Bool { sources.contains(where: \.isEnabled) }
+    /// Custom sources are removed from Coda 汽水.
+    var hasEnabledSources: Bool { false }
 
     // MARK: - Import
 

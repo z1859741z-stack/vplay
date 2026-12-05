@@ -1,3 +1,6 @@
+> **Coda 汽水（个人版）** — 本仓库是 [Wow-CaiCai/Coda](https://github.com/Wow-CaiCai/Coda) 的个人分支，只保留汽水音乐：去掉了网易云音乐、QQ 音乐、酷狗音乐、波点音乐的入口，以及灰色歌曲换源（解灰）与自定义/第三方音源（洛雪脚本）功能。界面与其余功能保持原样。只播放汽水音乐服务器授予登录账号的内容。许可证仍为 AGPL-3.0-or-later，版权与致谢归原作者及贡献者。
+> 构建：`.github/workflows/ios-unsigned.yml` 产出未签名 IPA（应用名「Coda 汽水」，Bundle ID `com.ethan.codaqishui`）。
+
 <p align="center">
   <img src="docs/assets/icon.png" width="128" alt="Coda 图标">
 </p>

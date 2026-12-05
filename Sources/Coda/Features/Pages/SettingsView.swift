@@ -9,7 +9,6 @@ struct SettingsView: View {
     @State private var pendingStorageDeletion: StorageItem?
     @State private var automaticCacheLimitMB: Int?
     @State private var showsDisclaimer = false
-    @StateObject private var customSourcesPresentation = CustomSourcesPresentation()
     @StateObject private var fileImporter = FilePicker()
     #if os(iOS)
     /// Edit mode for the whole Form; only the custom-source section turns it on, to reorder.
@@ -39,7 +38,6 @@ struct SettingsView: View {
                 .accessibilityIdentifier("settingsForm")
         }
         .modifier(MusicAccountsPresenter(presentation: accountsPresentation))
-        .modifier(CustomSourcesPresenter(presentation: customSourcesPresentation))
     }
 
     private var settingsForm: some View {
@@ -50,8 +48,6 @@ struct SettingsView: View {
 
                 AutoMixSettingsSection()
                 #endif
-
-                CustomSourcesSection(presentation: customSourcesPresentation)
 
                 #if os(iOS)
                 Section("杂项") {

@@ -1,6 +1,8 @@
 // Shared product identity. Do not put signing credentials in this file.
-CODA_APP_NAME = Coda
-CODA_BUNDLE_IDENTIFIER = wow.caicai.coda
+// Coda 汽水: a personal, 汽水音乐-only build of Coda (https://github.com/Wow-CaiCai/Coda).
+// Own name and bundle ID so it installs beside an official Coda.
+CODA_APP_NAME = Coda 汽水
+CODA_BUNDLE_IDENTIFIER = com.ethan.codaqishui
 CODA_DEVELOPMENT_BUNDLE_IDENTIFIER = $(CODA_BUNDLE_IDENTIFIER).dev
-CODA_REPOSITORY = Wow-CaiCai/Coda
-CODA_DEVELOPER_NAME = Wow-CaiCai
+CODA_REPOSITORY = z1859741z-stack/coda-qishui
+CODA_DEVELOPER_NAME = Wow-CaiCai（汽水版改动：z1859741z-stack）
