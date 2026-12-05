@@ -2,7 +2,7 @@ name: iOS unsigned IPA (Coda 汽水)
 
 on:
   push:
-    branches: [main, qishui-only]
+    branches: [main, qishui-only, coda-qishui]
     paths-ignore: ["site/**", "docs/**", "*.md"]
   workflow_dispatch:
 
@@ -69,7 +69,8 @@ jobs:
           retention-days: 30
 
       - name: Publish release (feeds the in-app updater)
-        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/qishui-only'
+        # Only in the dedicated repo the app's updater reads (CODA_REPOSITORY).
+        if: github.repository == 'z1859741z-stack/coda-qishui'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
