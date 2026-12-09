@@ -1,0 +1,83 @@
+name: iOS unsigned IPA (Kumone 汽水)
+
+on:
+  push:
+    branches: [kumone-qishui]
+    paths-ignore: ["docs/**", "*.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-unsigned-kumone-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ipa:
+    runs-on: macos-26
+    timeout-minutes: 75
+    steps:
+      # The iOS shell package depends on the root package by its identity,
+      # which SwiftPM takes from the folder name: it must be "kumone".
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          path: kumone
+
+      - name: Select Xcode (newest 26.x)
+        run: |
+          X=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          echo "DEVELOPER_DIR=$X/Contents/Developer" >> "$GITHUB_ENV"
+          echo "Using $X"
+
+      - name: Versions
+        working-directory: kumone
+        run: |
+          xcodebuild -version
+          echo "VERSION=0.3.38" >> "$GITHUB_ENV"
+          echo "BUILD_NUMBER=$(git rev-list --count HEAD)" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
+
+      - name: Configure (CarPlay off)
+        working-directory: kumone
+        run: Scripts/configure-ios.sh
+
+      - name: Build unsigned iOS app
+        working-directory: kumone
+        run: |
+          set -o pipefail
+          xcodebuild -workspace ios/KumoneIOS.xcworkspace -scheme KumoneIOS \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/ios-dd" \
+            -skipPackagePluginValidation -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            build 2>&1 | tee "$RUNNER_TEMP/build.log" | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
+          grep -q "BUILD SUCCEEDED" "$RUNNER_TEMP/build.log" || { grep -n -B2 -A8 "error:" "$RUNNER_TEMP/build.log" | head -400; tail -60 "$RUNNER_TEMP/build.log"; exit 1; }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-log
+          path: ${{ runner.temp }}/build.log
+          retention-days: 7
+
+      - name: Package IPA
+        run: |
+          APP="$RUNNER_TEMP/ios-dd/Build/Products/Release-iphoneos/KumoneIOS.app"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" -c "Print :CFBundleDisplayName" -c "Print :CFBundleShortVersionString" -c "Print :CFBundleVersion" "$APP/Info.plist"
+          ls "$APP" | head -50
+          ls "$APP"/*.bundle || true
+          find "$APP" -name "*.js" | head
+          mkdir -p "$RUNNER_TEMP/payload/Payload" dist
+          cp -R "$APP" "$RUNNER_TEMP/payload/Payload/"
+          NAME="Kumone-Qishui-iOS-$VERSION-$BUILD_NUMBER-$SHORT_SHA-unsigned.ipa"
+          (cd "$RUNNER_TEMP/payload" && zip -qry "$GITHUB_WORKSPACE/dist/$NAME" Payload)
+          ls -la dist; shasum -a 256 dist/*.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kumone-qishui-unsigned-ipa
+          path: dist/*.ipa
+          retention-days: 30
