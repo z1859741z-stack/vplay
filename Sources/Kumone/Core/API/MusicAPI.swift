@@ -423,7 +423,7 @@ enum MusicAPI {
 
     static func playlistDetail(id: Int) async throws -> PlaylistDetailResponse {
         if QishuiBridge.isQishui(id) { return try await QishuiBridge.playlistDetail(id: id) }
-        try await eapi(PlaylistDetailResponse.self, "/v6/playlist/detail",
+        return try await eapi(PlaylistDetailResponse.self, "/v6/playlist/detail",
                        ["id": id, "n": 100_000, "s": 8])
     }
 
