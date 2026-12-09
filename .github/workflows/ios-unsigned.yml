@@ -1,8 +1,8 @@
-name: iOS unsigned IPA (Coda full)
+name: iOS unsigned IPA (Coda native)
 
 on:
   push:
-    branches: [coda-full]
+    branches: [coda-full, coda-native]
     paths-ignore: ["site/**", "docs/**", "*.md"]
   workflow_dispatch:
 
@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: ios-unsigned-full-${{ github.ref }}
+  group: ios-unsigned-native-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -40,6 +40,23 @@ jobs:
       - name: Configure (CarPlay off)
         run: Scripts/configure-ios.sh
 
+      # coda-native adds a widget extension target in ios/project.yml. Regenerate
+      # the Xcode project from it so the build always matches the manifest, and
+      # keep the generated project as an artifact so it can be committed.
+      - name: Regenerate Xcode project (XcodeGen)
+        run: |
+          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          xcodegen --version
+          (cd ios && xcodegen generate)
+          git status --short ios/ || true
+          mkdir -p "$RUNNER_TEMP/xcodeproj" && cp -R ios/CodaIOS.xcodeproj "$RUNNER_TEMP/xcodeproj/"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: generated-xcodeproj
+          path: ${{ runner.temp }}/xcodeproj
+          retention-days: 7
+
       - name: Build unsigned iOS app
         run: |
           set -o pipefail
@@ -49,22 +66,33 @@ jobs:
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
             build 2>&1 | tee "$RUNNER_TEMP/build.log" | grep -E "error:|warning: unreachable|BUILD (SUCCEEDED|FAILED)" || true
-          grep -q "BUILD SUCCEEDED" "$RUNNER_TEMP/build.log" || { grep -n "error:" "$RUNNER_TEMP/build.log" | head -100; exit 1; }
+          grep -q "BUILD SUCCEEDED" "$RUNNER_TEMP/build.log" || { grep -n -B2 -A6 "error:" "$RUNNER_TEMP/build.log" | head -300; exit 1; }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-log
+          path: ${{ runner.temp }}/build.log
+          retention-days: 7
 
       - name: Package IPA
         run: |
           APP="$RUNNER_TEMP/ios-dd/Build/Products/Release-iphoneos/CodaIOS.app"
           /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" -c "Print :CFBundleDisplayName" -c "Print :CFBundleShortVersionString" -c "Print :CFBundleVersion" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSSupportsLiveActivities" "$APP/Info.plist" || true
+          ls -la "$APP/PlugIns" || true
+          for X in "$APP"/PlugIns/*.appex; do /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" -c "Print :NSExtension" -c "Print :MinimumOSVersion" "$X/Info.plist"; done || true
+          ls "$APP/Metadata.appintents" 2>/dev/null || true
           mkdir -p "$RUNNER_TEMP/payload/Payload" dist
           cp -R "$APP" "$RUNNER_TEMP/payload/Payload/"
-          NAME="Coda-iOS-$VERSION-$BUILD_NUMBER-$SHORT_SHA-unsigned.ipa"
+          NAME="Coda-Native-iOS-$VERSION-$BUILD_NUMBER-$SHORT_SHA-unsigned.ipa"
           (cd "$RUNNER_TEMP/payload" && zip -qry "$GITHUB_WORKSPACE/dist/$NAME" Payload)
           echo "IPA_NAME=$NAME" >> "$GITHUB_ENV"
           ls -la dist; shasum -a 256 dist/*.ipa
 
       - uses: actions/upload-artifact@v4
         with:
-          name: coda-full-unsigned-ipa
+          name: coda-native-unsigned-ipa
           path: dist/*.ipa
           retention-days: 30
 

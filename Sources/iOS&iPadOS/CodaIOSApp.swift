@@ -15,6 +15,14 @@ final class DownloadAppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         ShakeOrientationController.shared.activate()
+        // System integration (coda-native): Live Activity / Dynamic Island,
+        // widget hand-off and Siri / Shortcuts phrases. All additive.
+        if #available(iOS 16.2, *) {
+            CodaLiveActivityController.shared.start()
+        }
+        if #available(iOS 17.0, *) {
+            CodaAppShortcuts.updateAppShortcutParameters()
+        }
         return true
     }
 

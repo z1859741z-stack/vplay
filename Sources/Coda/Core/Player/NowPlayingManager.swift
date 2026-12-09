@@ -61,6 +61,37 @@ final class NowPlayingManager {
             return .success
         }
 
+        #if os(iOS)
+        // Dislike feedback mirrors the FM trash button (CarPlay shows the same
+        // control only in FM mode), so it is enabled only while FM plays.
+        center.dislikeCommand.localizedTitle = "不喜欢"
+        center.dislikeCommand.localizedShortTitle = "不喜欢"
+        center.dislikeCommand.isEnabled = player.isFMMode
+        center.dislikeCommand.addTarget { [weak player] _ in
+            guard let player, player.hasCurrentTrack else { return .noActionableNowPlayingItem }
+            guard player.isFMMode else { return .commandFailed }
+            player.fmTrash()
+            return .success
+        }
+        player.$isFMMode
+            .removeDuplicates()
+            .sink { center.dislikeCommand.isEnabled = $0 }
+            .store(in: &playbackStateCancellables)
+        // Coda has no user-facing speed setting (AutoMix owns the engine rate),
+        // so the speed command stays off instead of offering a dead control.
+        center.changePlaybackRateCommand.isEnabled = false
+        center.skipForwardCommand.isEnabled = false
+        center.skipBackwardCommand.isEnabled = false
+        // Keep the Live Activity / widgets in step with the heart state when it
+        // changes from anywhere in the app.
+        AccountStore.shared.objectWillChange
+            .debounce(for: .milliseconds(300), scheduler: RunLoop.main)
+            .sink { _ in
+                MainActor.assumeIsolated { NowPlayingManager.shared.refreshLikeState() }
+            }
+            .store(in: &playbackStateCancellables)
+        #endif
+
         // NB: we deliberately do NOT register skipForward/skipBackward (±15s).
         // Enabling those commands makes iOS show "back 15s / forward 15s" on the
         // lock screen and Dynamic Island *instead of* previous/next track — a
@@ -129,6 +160,49 @@ final class NowPlayingManager {
         }
         MPRemoteCommandCenter.shared().likeCommand.isActive =
             AccountStore.shared.isLiked(track.id)
+        publishSnapshot()
+    }
+
+    /// Queue position for the system Now Playing info (lock screen, CarPlay).
+    private func applyQueuePosition() {
+        #if os(iOS)
+        guard let player, !player.isFMMode else {
+            info.removeValue(forKey: MPNowPlayingInfoPropertyPlaybackQueueIndex)
+            info.removeValue(forKey: MPNowPlayingInfoPropertyPlaybackQueueCount)
+            return
+        }
+        let count = player.activeQueue.count
+        if count > 0, player.currentIndex >= 0, player.currentIndex < count {
+            info[MPNowPlayingInfoPropertyPlaybackQueueIndex] = player.currentIndex
+            info[MPNowPlayingInfoPropertyPlaybackQueueCount] = count
+        }
+        #endif
+    }
+
+    /// Hands the current state to the app target's Live Activity and widgets.
+    private func publishSnapshot() {
+        #if os(iOS)
+        guard let player, let track = player.currentTrack, !info.isEmpty else {
+            CodaSystemControls.publish(nil)
+            return
+        }
+        let rate = info[MPNowPlayingInfoPropertyPlaybackRate] as? Double ?? 0
+        let elapsed = info[MPNowPlayingInfoPropertyElapsedPlaybackTime] as? Double ?? 0
+        let duration = info[MPMediaItemPropertyPlaybackDuration] as? Double ?? track.duration
+        CodaSystemControls.publish(CodaNowPlayingSnapshot(
+            trackID: track.id,
+            title: track.name,
+            artist: track.artistNames,
+            album: track.album.name,
+            artworkURL: track.album.picUrl?.resizedImageURL(300),
+            isPlaying: rate > 0,
+            elapsed: elapsed,
+            duration: duration,
+            timestamp: Date(),
+            isLiked: AccountStore.shared.isLiked(track.id),
+            queueIndex: player.currentIndex,
+            queueCount: player.activeQueue.count))
+        #endif
     }
 
     func updateMetadata(for track: Track, duration: TimeInterval) {
@@ -142,7 +216,9 @@ final class NowPlayingManager {
             // Declare the session as audio so system surfaces treat it as a
             // complete now-playing app (best-effort hardening for #36/#40).
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
         ]
+        applyQueuePosition()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         MPNowPlayingInfoCenter.default().playbackState = .playing
         refreshLikeState()
@@ -169,6 +245,7 @@ final class NowPlayingManager {
         info[MPNowPlayingInfoPropertyPlaybackRate] = rate
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         MPNowPlayingInfoCenter.default().playbackState = rate > 0 ? .playing : .paused
+        publishSnapshot()
     }
 
     func clear() {
@@ -178,5 +255,8 @@ final class NowPlayingManager {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         MPNowPlayingInfoCenter.default().playbackState = .stopped
         MPRemoteCommandCenter.shared().likeCommand.isActive = false
+        #if os(iOS)
+        CodaSystemControls.publish(nil)
+        #endif
     }
 }

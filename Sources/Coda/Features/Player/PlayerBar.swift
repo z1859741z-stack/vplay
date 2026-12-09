@@ -264,6 +264,9 @@ private struct PlayerFavoriteButtonBody: View {
         let liked = trackID.map { account.isLiked($0) } ?? false
         Button {
             guard let trackID, !isUpdating else { return }
+            #if os(iOS)
+            CodaHaptics.tap()
+            #endif
             let session = account.sessionRevision
             isUpdating = true
             Task { @MainActor in
@@ -510,7 +513,12 @@ struct PlayerTransportButton: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Button(action: action) {
+        Button {
+            #if os(iOS)
+            CodaHaptics.tap()
+            #endif
+            action()
+        } label: {
             Image(systemName: icon)
                 .modifier(PlayerSymbolTransition(symbol: icon))
                 .font(.system(size: size, weight: .semibold))
@@ -542,7 +550,12 @@ struct PlayerPlayPauseButton: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
+        Button {
+            #if os(iOS)
+            CodaHaptics.confirm()
+            #endif
+            action()
+        } label: {
             ZStack {
                 if isLoading {
                     ProgressView().tint(tint)

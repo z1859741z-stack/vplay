@@ -17,6 +17,10 @@ targets:
     platform: iOS
     sources:
       - path: "../Sources/iOS&iPadOS/CodaIOSApp.swift"
+      # coda-native: Siri / Shortcuts intents and the Live Activity driver.
+      - path: "../Sources/iOS&iPadOS/SystemIntegration"
+      # Shared with the CodaWidgets extension (Live Activity attributes, intents).
+      - path: "../Sources/iOS&iPadOS/Shared"
       - path: CodaIOS/Assets.xcassets
         buildPhase: resources
       - path: ../ThirdPartyNotices
@@ -34,8 +38,14 @@ targets:
     dependencies:
       - package: Coda
         product: CodaCore
+      # coda-native: widgets, Live Activity and Control Center controls,
+      # embedded in CodaIOS.app/PlugIns.
+      - target: CodaWidgets
+        embed: true
     settings:
       base:
+        # Lets the shared intent files call into CodaCore only in the app.
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) CODA_MAIN_APP"
         # CODE_SIGN_ENTITLEMENTS is deliberately NOT set here. Target-level build
         # settings override xcconfig, which would pin the entitlements file and
         # silently defeat the CarPlay overlay in Config/Shared.xcconfig. The
@@ -46,6 +56,38 @@ targets:
           DEVELOPMENT_TEAM: 9ZGVJ862WJ
         Release:
           DEVELOPMENT_TEAM: M2DXV97G43
+  CodaWidgets:
+    # coda-native: WidgetKit extension (home/lock-screen widget, now-playing
+    # Live Activity + Dynamic Island, iOS 18 Control Center controls).
+    # No entitlements: it must survive re-signing without an App Group.
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: "../Sources/iOS&iPadOS/Widgets"
+      - path: "../Sources/iOS&iPadOS/Shared"
+    dependencies:
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+      - sdk: ActivityKit.framework
+      - sdk: AppIntents.framework
+    settings:
+      base:
+        PRODUCT_NAME: CodaWidgets
+        PRODUCT_MODULE_NAME: CodaWidgets
+        PRODUCT_BUNDLE_IDENTIFIER: $(CODA_BUNDLE_IDENTIFIER).widgets
+        INFOPLIST_FILE: "../Sources/iOS&iPadOS/Config/CodaWidgets-Info.plist"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Coda
+        INFOPLIST_KEY_NSHumanReadableCopyright: ""
+        CODE_SIGN_ENTITLEMENTS: ""
+        IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SKIP_INSTALL: YES
+        SWIFT_VERSION: "5.0"
+        ENABLE_PREVIEWS: NO
+        APPLICATION_EXTENSION_API_ONLY: YES
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
   CodaIOSCoreTests:
     type: bundle.unit-test
     platform: iOS
