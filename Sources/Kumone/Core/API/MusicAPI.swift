@@ -668,6 +668,7 @@ enum MusicAPI {
     /// Through the eapi, as the like above: the same radio endpoints, the
     /// same risk control.
     static func fmTrash(id: Int) async throws {
+        guard id > 0 else { return } // 汽水 feed tracks have no NetEase trash.
         _ = try await eapi(CodeOnly.self, "/radio/trash/add",
                            ["alg": "RT", "songId": String(id), "time": "25"])
     }

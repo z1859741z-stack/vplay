@@ -28,6 +28,9 @@ struct QishuiLibrarySection: View {
                         if library.isRefreshing { ProgressView().controlSize(.small) }
                     }
                     .padding(.vertical, 2)
+                    #if os(iOS)
+                    QishuiListeningModeButton()
+                    #endif
                     if let liked = library.likedPlaylist {
                         NavigationLink(value: Destination.playlist(liked.id)) {
                             Label("汽水 · 我喜欢的音乐", systemImage: "heart.fill")

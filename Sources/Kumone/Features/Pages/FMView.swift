@@ -26,6 +26,14 @@ struct FMView: View {
         }
         .navigationTitle("漫游")
         .compatHiddenToolbarBackground()
+        #if os(iOS)
+        // Kumone 汽水: entry to the 汽水 听歌模式 picker.
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                if QishuiLibrary.shared.isLoggedIn { QishuiListeningModeButton() }
+            }
+        }
+        #endif
     }
 
     private var track: Track? {

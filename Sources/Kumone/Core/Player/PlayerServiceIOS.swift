@@ -149,6 +149,10 @@ final class PlayerService: ObservableObject {
 
     @Published private(set) var isFMMode = false
     @Published private(set) var fmUpcoming: [Track] = []
+    /// Kumone 汽水: while set, FM mode plays this 汽水 听歌模式 feed instead of
+    /// NetEase 私人漫游. Cleared by `startFM()` and by any regular playback.
+    @Published private(set) var qishuiFeedTitle: String?
+    private var qishuiFeed: QishuiFeedRunner?
     /// Where playback was most recently started from, newest first —
     /// surfaced as "Recently Played" in the Dock menu.
     @Published private(set) var recentContexts: [PlayContext] = []
@@ -367,6 +371,8 @@ final class PlayerService: ObservableObject {
         guard !tracks.isEmpty else { return }
         if let context { recordRecent(context) }
         isFMMode = false
+        qishuiFeed = nil
+        qishuiFeedTitle = nil
         queue = tracks
         self.source = source
         playNextList.removeAll()
@@ -579,8 +585,11 @@ final class PlayerService: ObservableObject {
     // MARK: - Personal FM
 
     func startFM() {
-        guard !isFMMode || !isPlaying else { return }
+        guard !isFMMode || !isPlaying || qishuiFeed != nil else { return }
         recordRecent(.fm)
+        qishuiFeed = nil
+        qishuiFeedTitle = nil
+        fmUpcoming = []
         isFMMode = true
         shuffleEnabled = false
         repeatMode = .off
@@ -605,6 +614,28 @@ final class PlayerService: ObservableObject {
         }
     }
 
+    /// Kumone 汽水: plays a 汽水 听歌模式 (listening mode / scene radio) as an
+    /// endless feed, reusing the FM queue so next/auto-advance keep fetching.
+    func startQishuiFeed(_ scene: QishuiListeningScene) {
+        qishuiFeed = QishuiFeedRunner(scene: scene)
+        qishuiFeedTitle = scene.title
+        isFMMode = true
+        shuffleEnabled = false
+        repeatMode = .off
+        queue = []
+        shuffledQueue = []
+        playNextList = []
+        currentIndex = -1
+        source = .none
+        fmUpcoming = []
+        Task { await fmAdvance() }
+    }
+
+    private func fetchFMTracks() async throws -> [Track] {
+        if let feed = qishuiFeed { return try await feed.next() }
+        return try await MusicAPI.personalFM()
+    }
+
     private func fmAdvance() async {
         if usesOfflineQueue {
             advanceOffline()
@@ -612,12 +643,12 @@ final class PlayerService: ObservableObject {
         }
         if fmUpcoming.isEmpty {
             for attempt in 0..<3 {
-                if let tracks = try? await MusicAPI.personalFM(), !tracks.isEmpty {
+                if let tracks = try? await fetchFMTracks(), !tracks.isEmpty {
                     fmUpcoming = tracks
                     break
                 }
                 if attempt == 2 {
-                    ToastCenter.shared.show(String(localized: "获取私人漫游数据失败"))
+                    ToastCenter.shared.show(qishuiFeed != nil ? "获取汽水听歌模式歌曲失败" : String(localized: "获取私人漫游数据失败"))
                     return
                 }
                 try? await Task.sleep(for: .seconds(1))
@@ -628,7 +659,7 @@ final class PlayerService: ObservableObject {
         pendingAutoAdvance = true
         startPlaying(track)
         if fmUpcoming.count < 1 {
-            if let more = try? await MusicAPI.personalFM() {
+            if let more = try? await fetchFMTracks() {
                 fmUpcoming.append(contentsOf: more)
             }
         }
