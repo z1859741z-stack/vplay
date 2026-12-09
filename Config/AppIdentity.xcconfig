@@ -1,6 +1,7 @@
 // Shared product identity. Do not put signing credentials in this file.
+// Personal build of Coda 0.1.5 (Wow-CaiCai/Coda, AGPL-3.0-or-later) for z1859741z-stack.
 CODA_APP_NAME = Coda
-CODA_BUNDLE_IDENTIFIER = wow.caicai.coda
+CODA_BUNDLE_IDENTIFIER = com.ethan.coda
 CODA_DEVELOPMENT_BUNDLE_IDENTIFIER = $(CODA_BUNDLE_IDENTIFIER).dev
-CODA_REPOSITORY = Wow-CaiCai/Coda
+CODA_REPOSITORY = z1859741z-stack/coda-full
 CODA_DEVELOPER_NAME = Wow-CaiCai

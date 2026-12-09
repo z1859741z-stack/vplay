@@ -1,0 +1,81 @@
+name: iOS unsigned IPA (Coda full)
+
+on:
+  push:
+    branches: [coda-full]
+    paths-ignore: ["site/**", "docs/**", "*.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-unsigned-full-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ipa:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # build number = commit count
+
+      - name: Select Xcode (pinned 26.3 like upstream, else newest)
+        run: |
+          if [ -d /Applications/Xcode_26.3.app ]; then X=/Applications/Xcode_26.3.app
+          else X=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1); fi
+          echo "DEVELOPER_DIR=$X/Contents/Developer" >> "$GITHUB_ENV"
+          echo "Using $X"
+
+      - name: Versions
+        run: |
+          xcodebuild -version
+          VERSION=$(awk -F' = ' '/^MARKETING_VERSION/ {print $2}' "Sources/iOS&iPadOS/Config/Shared.xcconfig" | tr -d ' ')
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "BUILD_NUMBER=$(git rev-list --count HEAD)" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
+
+      - name: Configure (CarPlay off)
+        run: Scripts/configure-ios.sh
+
+      - name: Build unsigned iOS app
+        run: |
+          set -o pipefail
+          xcodebuild -workspace ios/CodaIOS.xcworkspace -scheme CodaIOS \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/ios-dd" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            build 2>&1 | tee "$RUNNER_TEMP/build.log" | grep -E "error:|warning: unreachable|BUILD (SUCCEEDED|FAILED)" || true
+          grep -q "BUILD SUCCEEDED" "$RUNNER_TEMP/build.log" || { grep -n "error:" "$RUNNER_TEMP/build.log" | head -100; exit 1; }
+
+      - name: Package IPA
+        run: |
+          APP="$RUNNER_TEMP/ios-dd/Build/Products/Release-iphoneos/CodaIOS.app"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" -c "Print :CFBundleDisplayName" -c "Print :CFBundleShortVersionString" -c "Print :CFBundleVersion" "$APP/Info.plist"
+          mkdir -p "$RUNNER_TEMP/payload/Payload" dist
+          cp -R "$APP" "$RUNNER_TEMP/payload/Payload/"
+          NAME="Coda-iOS-$VERSION-$BUILD_NUMBER-$SHORT_SHA-unsigned.ipa"
+          (cd "$RUNNER_TEMP/payload" && zip -qry "$GITHUB_WORKSPACE/dist/$NAME" Payload)
+          echo "IPA_NAME=$NAME" >> "$GITHUB_ENV"
+          ls -la dist; shasum -a 256 dist/*.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coda-full-unsigned-ipa
+          path: dist/*.ipa
+          retention-days: 30
+
+      - name: Publish release (feeds the in-app updater)
+        # Only in the dedicated repo the app's updater reads (CODA_REPOSITORY).
+        if: false
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v$VERSION"
+          gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "Coda 汽水 $VERSION ($BUILD_NUMBER, $SHORT_SHA)" \
+            --notes "Coda 汽水：只保留汽水音乐的 Coda 个人版。未签名 IPA，用全能签等工具自签安装。基于 Wow-CaiCai/Coda（AGPL-3.0-or-later）。" \
+            "dist/$IPA_NAME"
