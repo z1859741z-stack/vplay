@@ -75,7 +75,7 @@ struct CodaSetLiveActivityIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
         CodaLiveActivitySettings.enabled = enabled
-        if #available(iOS 16.2, *) { CodaLiveActivityController.shared.settingChanged() }
+        CodaLiveActivityController.shared.settingChanged()
         return .result(dialog: IntentDialog(enabled ? "已开启 Coda 实时活动" : "已关闭 Coda 实时活动"))
     }
 }

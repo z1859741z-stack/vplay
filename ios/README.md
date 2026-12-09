@@ -27,3 +27,7 @@ python3 Scripts/deploy-ipad-network.py /tmp/coda-device-build/Build/Products/Deb
 ```
 
 该脚本依赖本机 pymobiledevice3，显式选择 Network，验证安装版本并关闭会话，不启用辅助功能检查。
+
+## coda-native：系统集成（个人构建）
+
+`coda-native` 分支在不改动现有界面的前提下增加：`CodaWidgets` 小组件扩展（锁屏/主屏小组件、正在播放实时活动与灵动岛、iOS 18 控制中心按钮），以及 Siri/快捷指令 App Intents。源码位于 `Sources/iOS&iPadOS/{SystemIntegration,Shared,Widgets}`，CodaCore 侧的公开入口是 `Core/Player/SystemControls.swift`。扩展不带任何 entitlement（无 App Group），重签后仍可用；若装上的包恰好带有 `group.com.ethan.coda`，小组件会显示歌名。CI 会用 XcodeGen 从 `project.yml` 重新生成工程，提交的 `.xcodeproj` 即该生成结果。
