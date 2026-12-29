@@ -43,6 +43,18 @@ jobs:
           echo "BUILD_NUMBER=$((100 + $(git rev-list --count HEAD)))" >> "$GITHUB_ENV"
           echo "SHORT_SHA=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
 
+      - name: Regenerate Xcode project (adds the CodaWidget extension)
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          cd ios && xcodegen generate
+          grep -c CodaWidget CodaIOS.xcodeproj/project.pbxproj
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: generated-xcodeproj
+          path: ios/CodaIOS.xcodeproj/project.pbxproj
+          retention-days: 7
+
       - name: Build unsigned iOS app
         run: |
           set -o pipefail
@@ -65,10 +77,24 @@ jobs:
         run: |
           APP="$RUNNER_TEMP/ios-dd/Build/Products/Release-iphoneos/CodaIOS.app"
           /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" -c "Print :CFBundleShortVersionString" -c "Print :CFBundleVersion" "$APP/Info.plist"
+          APPEX="$APP/PlugIns/CodaWidget.appex"
+          test -d "$APPEX" || { echo "CodaWidget.appex missing"; ls -la "$APP" "$APP/PlugIns" || true; exit 1; }
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" -c "Print :CFBundleVersion" -c "Print :NSExtension:NSExtensionPointIdentifier" "$APPEX/Info.plist"
+          # Ad-hoc sign inside-out so the entitlements (App Group) ride along in the
+          # IPA for re-signers such as 全能签 to carry over.
+          strip_comments() { plutil -convert xml1 -o "$2" "$1"; }
+          strip_comments "Sources/iOS&iPadOS/Config/CodaIOS.entitlements" "$RUNNER_TEMP/app.entitlements"
+          strip_comments "Sources/CodaWidget/Config/CodaWidget.entitlements" "$RUNNER_TEMP/widget.entitlements"
+          find "$APP" \( -name "*.framework" -o -name "*.dylib" \) -prune -print | while read -r f; do codesign --force --sign - --timestamp=none "$f"; done
+          codesign --force --sign - --timestamp=none --entitlements "$RUNNER_TEMP/widget.entitlements" "$APPEX"
+          codesign --force --sign - --timestamp=none --entitlements "$RUNNER_TEMP/app.entitlements" "$APP"
+          echo "--- appex entitlements"; codesign -d --entitlements - "$APPEX" 2>/dev/null
+          echo "--- app entitlements"; codesign -d --entitlements - "$APP" 2>/dev/null
           mkdir -p "$RUNNER_TEMP/payload/Payload" dist
           cp -R "$APP" "$RUNNER_TEMP/payload/Payload/"
-          NAME="Coda-iOS-$VERSION-tapcover-$SHORT_SHA-unsigned.ipa"
+          NAME="Coda-iOS-$VERSION-lib-$SHORT_SHA-unsigned.ipa"
           (cd "$RUNNER_TEMP/payload" && zip -qry "$GITHUB_WORKSPACE/dist/$NAME" Payload)
+          unzip -l "dist/$NAME" | grep "PlugIns/CodaWidget.appex/" | head -20
           ls -la dist; shasum -a 256 dist/*.ipa
 
       - uses: actions/upload-artifact@v4

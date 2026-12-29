@@ -17,6 +17,9 @@ targets:
     platform: iOS
     sources:
       - path: "../Sources/iOS&iPadOS/CodaIOSApp.swift"
+      # The widget intents (AudioPlaybackIntent) must also live in the app so
+      # iOS runs them in the app process.
+      - path: ../Sources/CodaWidget/Shared
       - path: CodaIOS/Assets.xcassets
         buildPhase: resources
       - path: ../ThirdPartyNotices
@@ -34,6 +37,8 @@ targets:
     dependencies:
       - package: Coda
         product: CodaCore
+      - target: CodaWidget
+        embed: true
     settings:
       base:
         # CODE_SIGN_ENTITLEMENTS is deliberately NOT set here. Target-level build
@@ -41,6 +46,25 @@ targets:
         # silently defeat the CarPlay overlay in Config/Shared.xcconfig. The
         # setting lives there instead, behind $(CODA_ENTITLEMENTS_FILE).
         ENABLE_PREVIEWS: YES
+      configs:
+        Debug:
+          DEVELOPMENT_TEAM: 9ZGVJ862WJ
+        Release:
+          DEVELOPMENT_TEAM: M2DXV97G43
+  CodaWidget:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: ../Sources/CodaWidget/Shared
+      - path: ../Sources/CodaWidget/Extension
+    configFiles:
+      Debug: "../Sources/CodaWidget/Config/CodaWidget.xcconfig"
+      Release: "../Sources/CodaWidget/Config/CodaWidget.xcconfig"
+    dependencies:
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+    settings:
       configs:
         Debug:
           DEVELOPMENT_TEAM: 9ZGVJ862WJ

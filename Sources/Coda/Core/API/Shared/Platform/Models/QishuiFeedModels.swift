@@ -114,8 +114,19 @@ final class QishuiQueueContinuation {
         task = Task {
             defer { if !Task.isCancelled { task = nil } }
             do {
-                let page = try await MusicProviderContext.scope(.qishui) {
-                    try await feed.continueQishuiFeed(state, excluding: ids, played: played)
+                // 汽水's own feed only: one retry on failure, never a substitute source.
+                let page: QishuiFeedPage
+                do {
+                    page = try await MusicProviderContext.scope(.qishui) {
+                        try await feed.continueQishuiFeed(state, excluding: ids, played: played)
+                    }
+                } catch {
+                    try Task.checkCancellation()
+                    RunLog.warning(.playback, "汽水推荐流请求失败，重试一次：\(error.localizedDescription)")
+                    try await Task.sleep(nanoseconds: 1_200_000_000)
+                    page = try await MusicProviderContext.scope(.qishui) {
+                        try await feed.continueQishuiFeed(state, excluding: ids, played: played)
+                    }
                 }
                 try Task.checkCancellation()
                 completion(.success((try PlatformCatalogStore.shared.tracks(page.songs), page.state)))

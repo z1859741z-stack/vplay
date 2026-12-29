@@ -1,0 +1,18 @@
+// CodaWidget (WidgetKit extension) build settings.
+#include "../../../Config/AppIdentity.xcconfig"
+PRODUCT_NAME = CodaWidget
+PRODUCT_BUNDLE_IDENTIFIER = $(CODA_BUNDLE_IDENTIFIER).widget
+MARKETING_VERSION = 0.1.7
+CURRENT_PROJECT_VERSION = 1
+IPHONEOS_DEPLOYMENT_TARGET = 17.0
+TARGETED_DEVICE_FAMILY = 1,2
+GENERATE_INFOPLIST_FILE = NO
+INFOPLIST_FILE = $(SRCROOT)/../Sources/CodaWidget/Config/Info.plist
+CODE_SIGN_ENTITLEMENTS = $(SRCROOT)/../Sources/CodaWidget/Config/CodaWidget.entitlements
+CODE_SIGN_STYLE = Automatic
+DEVELOPMENT_TEAM =
+SKIP_INSTALL = YES
+SWIFT_VERSION = 5.0
+LD_RUNPATH_SEARCH_PATHS = $(inherited) @executable_path/Frameworks @executable_path/../../Frameworks
+ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME =
+ASSETCATALOG_COMPILER_WIDGET_BACKGROUND_COLOR_NAME =

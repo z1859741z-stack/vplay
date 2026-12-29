@@ -17,6 +17,11 @@ final class DownloadAppDelegate: NSObject, UIApplicationDelegate {
         RunLog.recordLaunch()
         PerformanceMonitor.shared.start()
         ShakeOrientationController.shared.activate()
+        // Widgets: their AudioPlaybackIntents run here, in the app process.
+        CodaWidgetBridge.handler = { command, index, trackID in
+            await CodaWidgetCommands.perform(command, index: index, trackID: trackID)
+        }
+        DispatchQueue.main.async { CodaWidgetCommands.start() }
         return true
     }
 
