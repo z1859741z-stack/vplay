@@ -313,34 +313,48 @@ struct PhoneLibraryQuickActionRow: View {
 // MARK: - 我喜欢的音乐
 
 /// The liked-songs list as a wide card over its own cover, with a play button.
+///
+/// Layout is driven only by the text column and the fixed 126pt height: every
+/// image sits in `.background` / `.overlay` inside a fixed or proposed frame.
+/// (A `.fill` artwork given `maxHeight: .infinity` inside the card's ZStack used
+/// to report a full-width square height, inflating the card to ~350pt so the
+/// 120pt clip showed only its middle: no title, no subtitle, no gradient.)
 struct PhoneLibraryLikedCard: View {
     let entry: LibraryPlaylistEntry
     let showsPlatform: Bool
     let onOpen: () -> Void
     let onPlay: () -> Void
 
+    private static let height: CGFloat = 126
+    private static let coverSize: CGFloat = 84
+    /// Play button (44) + its 16pt inset + an 8pt gap before the cover.
+    private static let coverTrailing: CGFloat = 68
+
     var body: some View {
         Button(action: onOpen) {
-            ZStack(alignment: .bottomLeading) {
-                background
-                VStack(alignment: .leading, spacing: 0) {
-                    Image(systemName: "heart.fill")
-                        .font(.system(size: 22, weight: .semibold))
-                    Spacer(minLength: 0)
-                    Text("我喜欢的音乐")
-                        .font(.system(size: 19, weight: .bold))
-                        .lineLimit(1)
-                    Text(subtitle)
-                        .font(.system(size: 13, weight: .medium))
-                        .opacity(0.85)
-                        .lineLimit(1)
-                }
-                .foregroundStyle(.white)
-                .padding(16)
-                .padding(.trailing, 60)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 0) {
+                Image(systemName: "heart.fill")
+                    .font(.system(size: 22, weight: .semibold))
+                Spacer(minLength: 0)
+                // Always 「我喜欢的音乐」, whatever the platform calls the list.
+                Text("我喜欢的音乐")
+                    .font(.system(size: 19, weight: .bold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Text(subtitle)
+                    .font(.system(size: 13, weight: .medium))
+                    .opacity(0.85)
+                    .lineLimit(1)
+                    .padding(.top, 2)
             }
-            .frame(height: 120)
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.18), radius: 3, y: 1)
+            .padding(16)
+            .padding(.trailing, Self.coverSize + Self.coverTrailing - 8)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .frame(height: Self.height)
+            .background { background }
+            .overlay(alignment: .trailing) { cover }
             .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
@@ -354,34 +368,41 @@ struct PhoneLibraryLikedCard: View {
         return "\(count) · \(entry.provider.name)"
     }
 
+    /// The vivid pink → purple gradient, with the cover only as a faint blurred wash.
     private var background: some View {
         ZStack {
-            LinearGradient(colors: [Color(red: 1, green: 0.22, blue: 0.37),
-                                    Color(red: 0.75, green: 0.16, blue: 0.54),
-                                    Color(red: 0.37, green: 0.23, blue: 0.84)],
+            LinearGradient(colors: [Color(red: 1, green: 0.216, blue: 0.373),
+                                    Color(red: 0.749, green: 0.165, blue: 0.541),
+                                    Color(red: 0.369, green: 0.231, blue: 0.839)],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
-            // The real cover, softened under a scrim so the text stays legible.
-            PlaylistArtwork(playlist: entry.playlist, pixelSize: 384)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .blur(radius: 18)
-                .scaleEffect(1.3)
-                .opacity(0.9)
+            Color.clear
+                .overlay {
+                    PlaylistArtwork(playlist: entry.playlist, pixelSize: 256)
+                        .blur(radius: 22)
+                        .scaleEffect(1.4)
+                }
                 .clipped()
-            LinearGradient(colors: [.black.opacity(0.05), .black.opacity(0.5)],
+                .opacity(0.28)
+            LinearGradient(colors: [.clear, .black.opacity(0.16)],
                            startPoint: .top, endPoint: .bottom)
-            HStack {
-                Spacer()
-                PlaylistArtwork(playlist: entry.playlist, pixelSize: 256)
-                    .frame(width: 88, height: 88)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .shadow(color: .black.opacity(0.25), radius: 8, y: 4)
-                    .rotationEffect(.degrees(6))
-                    .offset(x: -4, y: -14)
-                    .opacity(0.95)
-            }
-            .padding(.trailing, 64)
         }
+        .environment(\.colorScheme, .dark)
         .accessibilityHidden(true)
+    }
+
+    /// The real cover, upright-ish and fully inside the card, left of the play button.
+    private var cover: some View {
+        Color.clear
+            .frame(width: Self.coverSize, height: Self.coverSize)
+            .overlay { PlaylistArtwork(playlist: entry.playlist, pixelSize: 256) }
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.28), radius: 8, y: 4)
+            .rotationEffect(.degrees(4))
+            .padding(.trailing, Self.coverTrailing)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 
     private var playButton: some View {
