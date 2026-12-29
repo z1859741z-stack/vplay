@@ -5,33 +5,19 @@ import SwiftUI
 /// hero, compact listening-mode tiles and a single-row radio carousel.
 /// Layout only — every piece is handed its data and actions by its caller.
 enum QishuiHomeStyle {
-    static let heroAspectRatio: CGFloat = 4.0 / 3.0
+    static let heroHeight: CGFloat = 228
     static let heroCornerRadius: CGFloat = 22
 
     static let modeRows = 2
     static let modeSpacing: CGFloat = 10
+    static let modeTileWidth: CGFloat = 128
     static let modeTileHeight: CGFloat = 64
     static let modeCornerRadius: CGFloat = 16
+    static let modeIconSide: CGFloat = 32
 
-    static let radioSpacing: CGFloat = 12
-    static let radioCornerRadius: CGFloat = 16
-
-    /// Three whole columns and a small peek of the fourth on every iPhone;
-    /// wider windows keep the tile readable and simply show more columns.
-    static func modeTileWidth(available: CGFloat, inset: CGFloat) -> CGFloat {
-        guard available > 0 else { return 112 }
-        let peek: CGFloat = 28
-        let width = (available - inset - 3 * modeSpacing - peek) / 3
-        return min(max(width, 100), 136).rounded(.down)
-    }
-
-    /// Two whole cards and a peek of the third on iPhone.
-    static func radioCardWidth(available: CGFloat, inset: CGFloat) -> CGFloat {
-        guard available > 0 else { return 152 }
-        let peek: CGFloat = 44
-        let width = (available - inset - 2 * radioSpacing - peek) / 2
-        return min(max(width, 132), 160).rounded(.down)
-    }
+    static let radioCardWidth: CGFloat = 150
+    static let radioSpacing: CGFloat = 14
+    static let radioCornerRadius: CGFloat = 14
 }
 
 extension View {
@@ -73,14 +59,14 @@ struct QishuiHeroCard: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: QishuiHomeStyle.heroCornerRadius, style: .continuous)
         Color.clear
-            .aspectRatio(QishuiHomeStyle.heroAspectRatio, contentMode: .fit)
             .frame(maxWidth: .infinity)
+            .frame(height: QishuiHomeStyle.heroHeight)
             .background(provider.palette[2])
             .overlay { CachedAsyncImage(url: coverURL) }
             .overlay {
-                LinearGradient(stops: [.init(color: .black.opacity(0), location: 0.38),
-                                       .init(color: .black.opacity(0.28), location: 0.62),
-                                       .init(color: .black.opacity(0.62), location: 1)],
+                LinearGradient(stops: [.init(color: .black.opacity(0), location: 0.35),
+                                       .init(color: .black.opacity(0.3), location: 0.62),
+                                       .init(color: .black.opacity(0.72), location: 1)],
                                startPoint: .top, endPoint: .bottom)
             }
             .overlay(alignment: .bottomLeading) { labels }
@@ -95,34 +81,36 @@ struct QishuiHeroCard: View {
     private var labels: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(caption)
-                .font(.footnote.weight(.semibold))
-                .opacity(0.78)
+                .font(.caption.weight(.medium))
+                .opacity(0.66)
                 .lineLimit(1)
             Text(headline)
                 .font(.title2.bold())
                 .lineLimit(1)
             Text(detail)
-                .font(.subheadline)
-                .opacity(0.85)
+                .font(.footnote)
+                .opacity(0.75)
                 .lineLimit(1)
         }
         .foregroundStyle(.white)
         .shadow(color: .black.opacity(0.18), radius: 6, y: 1)
-        .padding(.leading, 20)
+        .padding(.leading, 18)
         // Room for the play button on the trailing edge.
-        .padding(.trailing, 84)
-        .padding(.bottom, 18)
+        .padding(.trailing, 80)
+        .padding(.bottom, 16)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var mark: some View {
         HStack(spacing: 5) {
-            PlatformMark(provider: provider, size: 15)
-            Text(provider.shortName).font(.system(size: 13, weight: .semibold, design: .rounded))
+            PlatformMark(provider: provider, size: 13)
+            Text(provider.shortName).font(.system(size: 12, weight: .semibold))
         }
         .foregroundStyle(.white)
-        .opacity(0.9)
-        .shadow(color: .black.opacity(0.35), radius: 4)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(.ultraThinMaterial.opacity(0.9), in: Capsule())
+        .environment(\.colorScheme, .dark)
         .padding(.top, 16)
         .padding(.leading, 18)
     }
@@ -147,8 +135,8 @@ struct QishuiHeroPlayButton: View {
         .buttonStyle(PressableButtonStyle(pressScale: reduceMotion ? 1 : 0.92))
         // The card itself offers playing as an accessibility action.
         .accessibilityHidden(true)
-        .padding(.trailing, 18)
-        .padding(.bottom, 18)
+        .padding(.trailing, 16)
+        .padding(.bottom, 16)
     }
 }
 
@@ -182,29 +170,28 @@ struct QishuiModeTile: View, Equatable {
         let shape = RoundedRectangle(cornerRadius: QishuiHomeStyle.modeCornerRadius, style: .continuous)
 
         Button(action: action) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .top, spacing: 4) {
-                    icon
-                        .renderingMode(.template)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 21, height: 21)
-                        .foregroundStyle(tint)
-                        .accessibilityHidden(true)
-                    Spacer(minLength: 0)
-                    indicator(tint: tint)
-                }
-                Spacer(minLength: 2)
+            HStack(spacing: 9) {
+                icon
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 18, height: 18)
+                    .foregroundStyle(tint)
+                    .frame(width: QishuiHomeStyle.modeIconSide, height: QishuiHomeStyle.modeIconSide)
+                    .background(mood.palette[0].opacity(dark ? 0.24 : 0.15),
+                                in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .accessibilityHidden(true)
                 Text(title)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.75)
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 10)
-            .padding(.bottom, 9)
+            .padding(.horizontal, 11)
             .frame(width: width, height: height, alignment: .leading)
+            .overlay(alignment: .topTrailing) { indicator(tint: tint).padding(.top, 9).padding(.trailing, 10) }
             .background { background(mood: mood, dark: dark, shape: shape) }
             .overlay {
                 if isActive {
@@ -226,14 +213,16 @@ struct QishuiModeTile: View, Equatable {
 
     /// The mood's colors, softened: a quiet wash over the grouped surface,
     /// a little stronger for the mode that is playing.
+    @ViewBuilder
     private func background(mood: ListeningModeMood, dark: Bool, shape: RoundedRectangle) -> some View {
-        let strength: Double = isActive ? 1.6 : 1
-        return shape
+        shape
             .fill(Color(uiColor: .secondarySystemBackground))
             .overlay {
-                shape.fill(LinearGradient(colors: [mood.palette[0].opacity((dark ? 0.30 : 0.15) * strength),
-                                                   mood.palette[3].opacity((dark ? 0.12 : 0.06) * strength)],
-                                          startPoint: .topLeading, endPoint: .bottomTrailing))
+                if isActive {
+                    shape.fill(LinearGradient(colors: [mood.palette[0].opacity(dark ? 0.22 : 0.12),
+                                                       mood.palette[3].opacity(dark ? 0.08 : 0.04)],
+                                              startPoint: .topLeading, endPoint: .bottomTrailing))
+                }
             }
     }
 
@@ -246,7 +235,7 @@ struct QishuiModeTile: View, Equatable {
             ProgressView().controlSize(.mini).tint(tint)
         case .current(let isPlaying):
             PlayingIndicator(animating: isPlaying && !reduceMotion, color: tint)
-                .scaleEffect(0.85, anchor: .topTrailing)
+                .scaleEffect(0.7, anchor: .topTrailing)
         }
     }
 }
@@ -257,11 +246,10 @@ struct QishuiModeTile: View, Equatable {
 struct QishuiRadioCarousel<Card: View>: View {
     let playlists: [PlaylistSummary]
     @ViewBuilder let card: (PlaylistSummary, CGFloat) -> Card
-    @State private var availableWidth: CGFloat = 0
 
     var body: some View {
         let inset = Theme.Layout.contentInset
-        let width = QishuiHomeStyle.radioCardWidth(available: availableWidth, inset: inset)
+        let width = QishuiHomeStyle.radioCardWidth
         ScenePreservingScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(alignment: .top, spacing: QishuiHomeStyle.radioSpacing) {
                 ForEach(playlists) { playlist in card(playlist, width) }
@@ -270,7 +258,6 @@ struct QishuiRadioCarousel<Card: View>: View {
         }
         .qishuiSnapping(inset: inset)
         .compatScrollClipDisabled()
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { availableWidth = $0 }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("qishuiRadioCarousel")
     }

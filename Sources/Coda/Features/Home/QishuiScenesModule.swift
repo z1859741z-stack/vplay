@@ -40,7 +40,7 @@ private struct QishuiCompactSceneShelf: View {
     let scenes: [QishuiListeningScene]
     let isLoading: Bool
     @State private var playback = Playback()
-    @State private var availableWidth: CGFloat = 0
+    @ScaledMetric(relativeTo: .subheadline) private var tileWidth: CGFloat = QishuiHomeStyle.modeTileWidth
     @ScaledMetric(relativeTo: .subheadline) private var tileHeight: CGFloat = QishuiHomeStyle.modeTileHeight
     private let player = PlayerService.shared
 
@@ -58,7 +58,7 @@ private struct QishuiCompactSceneShelf: View {
 
     var body: some View {
         let inset = Theme.Layout.contentInset
-        let width = QishuiHomeStyle.modeTileWidth(available: availableWidth, inset: inset)
+        let width = tileWidth
         let slots = self.slots
         let columns = (slots.count + Self.rows - 1) / Self.rows
         ScenePreservingScrollView(.horizontal, showsIndicators: false) {
@@ -83,7 +83,6 @@ private struct QishuiCompactSceneShelf: View {
         .qishuiSnapping(inset: inset)
         .compatScrollClipDisabled()
         .frame(height: Self.shelfHeight(tileHeight))
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { availableWidth = $0 }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("qishuiListeningModes")
         .onReceive(player.$pendingQishuiScene.combineLatest(player.$source, player.$isPlaying)
