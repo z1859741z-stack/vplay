@@ -86,12 +86,38 @@ private struct AggregateFeaturedRow: View, Equatable {
         self.resetKey = resetKey
     }
 
+    /// Signed in to 汽水 alone, the row holds just its continuous mix: on iOS
+    /// that one card becomes a full-width hero instead of a lone narrow card.
+    private var heroFeature: AggregateFeature? {
+        #if os(iOS)
+        guard slots.count == 1, let feature = slots[0].feature, feature.provider == .qishui,
+              case .qishuiScene = feature.action else { return nil }
+        return feature
+        #else
+        return nil
+        #endif
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.control) {
             Text("专属精选推荐")
-                .font(Theme.Typography.sectionTitle.bold())
+                // Semibold like every other section header once the row is a hero.
+                .font(heroFeature == nil ? Theme.Typography.sectionTitle.bold() : Theme.Typography.sectionTitle.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
                 .padding(.horizontal, phoneLayout.contentInset)
+            if let hero = heroFeature {
+                AggregateFeatureCard(feature: hero, isHero: true)
+                    .equatable()
+                    .padding(.horizontal, phoneLayout.contentInset)
+            } else {
+                row
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("aggregateFeaturedRow")
+    }
+
+    private var row: some View {
             HorizontalPagingScrollView(itemCount: slots.count, resetKey: resetKey,
                                        pageSize: 10, horizontalInset: phoneLayout.contentInset,
                                        spacing: Theme.Spacing.control,
@@ -114,24 +140,50 @@ private struct AggregateFeaturedRow: View, Equatable {
                 EmptyView()
             }
             .compatScrollClipDisabled()
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("aggregateFeaturedRow")
     }
 }
 
 private struct AggregateFeatureCard: View, Equatable {
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.feature == rhs.feature }
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.feature == rhs.feature && lhs.isHero == rhs.isHero }
 
     let feature: AggregateFeature
+    /// Drawn as the full-width hero (iOS, 汽水 alone).
+    let isHero: Bool
     @Environment(\.openDestination) private var openDestination
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovering = false
     @State private var hoverExit: Task<Void, Never>?
     private let player = PlayerService.shared
 
-    init(feature: AggregateFeature) { self.feature = feature }
+    init(feature: AggregateFeature, isHero: Bool = false) {
+        self.feature = feature
+        self.isHero = isHero
+    }
 
     var body: some View {
+        #if os(iOS)
+        if isHero { hero } else { card }
+        #else
+        card
+        #endif
+    }
+
+    #if os(iOS)
+    /// Same tap, play button, menu and accessibility action as the card, laid out full width.
+    private var hero: some View {
+        Button(action: open) {
+            QishuiHeroCard(provider: feature.provider, coverURL: feature.coverURL, headline: feature.headline,
+                           caption: feature.caption, detail: feature.detail)
+        }
+        .buttonStyle(InteractiveCardStyle(showShadow: false, pressScale: reduceMotion ? 1.02 : 1.0))
+        // On iOS a button inside another's label may lose its taps.
+        .overlay(alignment: .bottomTrailing) { QishuiHeroPlayButton(action: play) }
+        .contextMenu { Button("播放", systemImage: "play.fill", action: play) }
+        .accessibilityAction(named: "播放", play)
+    }
+    #endif
+
+    private var card: some View {
         Button(action: open) {
             FeaturedCard(provider: feature.provider, coverURL: feature.coverURL, headline: feature.headline,
                          caption: feature.caption, detail: feature.detail, hidesMark: isHovering)
@@ -307,6 +359,24 @@ private struct AggregateSectionView: View, Equatable {
     private var home: AggregateProviderHome { section.home }
     private var provider: MusicProvider { home.provider }
 
+    /// 汽水 alone on iOS: one platform, so no mark before every header.
+    private var showsMark: Bool {
+        #if os(iOS)
+        !(provider == .qishui && AggregateMode.shared.browsingProviders == [.qishui])
+        #else
+        true
+        #endif
+    }
+
+    /// 汽水's radios on iOS: one snapping row of square covers.
+    private func usesRadioCarousel(_ slot: HomeDiscoverySlot) -> Bool {
+        #if os(iOS)
+        provider == .qishui && slot == .radios
+        #else
+        false
+        #endif
+    }
+
     var body: some View {
         // The container keeps every section exactly one row of the lazy stack.
         VStack(alignment: .leading, spacing: 0) {
@@ -325,30 +395,43 @@ private struct AggregateSectionView: View, Equatable {
 
     private func sceneShelf(_ scenes: [QishuiListeningScene], isLoading: Bool) -> some View {
         VStack(alignment: .leading, spacing: HomeLayout.headerSpacing) {
-            AggregateSectionHeader(provider: provider, title: String(localized: "听歌模式"))
+            AggregateSectionHeader(provider: provider, title: String(localized: "听歌模式"), showsMark: showsMark)
             QishuiScenesModule(scenes: scenes, isLoading: isLoading)
         }
     }
 
     private func playlistShelf(_ playlists: [PlaylistSummary], slot: HomeDiscoverySlot) -> some View {
         VStack(alignment: .leading, spacing: HomeLayout.headerSpacing) {
-            AggregateSectionHeader(provider: provider, title: provider.homeTitle(for: slot)) {
+            AggregateSectionHeader(provider: provider, title: provider.homeTitle(for: slot), showsMark: showsMark) {
                 openDestination(.aggregate(.discovery(provider, slot)))
             }
-            HomeCoverShelf(items: playlists, cardWidth: HomeLayout.coverSize) { playlist in
-                NavigationLink(value: Destination.playlist(playlist.id)) {
-                    PlaylistCoverCard(playlist: playlist,
-                                      subtitle: slot == .radios ? playlist.copywriter ?? playlist.creator?.nickname : nil,
-                                      size: HomeLayout.coverSize, cornerRadius: HomeLayout.coverCornerRadius)
+            if usesRadioCarousel(slot) {
+                #if os(iOS)
+                QishuiRadioCarousel(playlists: playlists) { playlist, width in
+                    NavigationLink(value: Destination.playlist(playlist.id)) {
+                        PlaylistCoverCard(playlist: playlist,
+                                          subtitle: playlist.copywriter ?? playlist.creator?.nickname,
+                                          size: width, cornerRadius: QishuiHomeStyle.radioCornerRadius)
+                    }
+                    .buttonStyle(.interactiveCard)
                 }
-                .buttonStyle(.interactiveCard)
+                #endif
+            } else {
+                HomeCoverShelf(items: playlists, cardWidth: HomeLayout.coverSize) { playlist in
+                    NavigationLink(value: Destination.playlist(playlist.id)) {
+                        PlaylistCoverCard(playlist: playlist,
+                                          subtitle: slot == .radios ? playlist.copywriter ?? playlist.creator?.nickname : nil,
+                                          size: HomeLayout.coverSize, cornerRadius: HomeLayout.coverCornerRadius)
+                    }
+                    .buttonStyle(.interactiveCard)
+                }
             }
         }
     }
 
     private func albumShelf(_ albums: [AlbumSummary]) -> some View {
         VStack(alignment: .leading, spacing: HomeLayout.headerSpacing) {
-            AggregateSectionHeader(provider: provider, title: String(localized: "新碟上架")) {
+            AggregateSectionHeader(provider: provider, title: String(localized: "新碟上架"), showsMark: showsMark) {
                 openDestination(.aggregate(.albums(provider)))
             }
             HomeCoverShelf(items: albums, cardWidth: HomeLayout.coverSize) { album in
@@ -364,7 +447,7 @@ private struct AggregateSectionView: View, Equatable {
 
     private func artistShelf(_ artists: [ArtistSummary]) -> some View {
         VStack(alignment: .leading, spacing: HomeLayout.headerSpacing) {
-            AggregateSectionHeader(provider: provider, title: String(localized: "推荐歌手")) {
+            AggregateSectionHeader(provider: provider, title: String(localized: "推荐歌手"), showsMark: showsMark) {
                 openDestination(.aggregate(.artists(provider)))
             }
             ProfileDetailCoverShelf(itemCount: artists.count, resetKey: artists.first?.id,
@@ -382,7 +465,7 @@ private struct AggregateSectionView: View, Equatable {
 
     private func songs(_ tracks: [Track], title: String, page: AggregatePage) -> some View {
         VStack(alignment: .leading, spacing: HomeLayout.songHeaderSpacing) {
-            AggregateSectionHeader(provider: provider, title: title) { openDestination(.aggregate(page)) }
+            AggregateSectionHeader(provider: provider, title: title, showsMark: showsMark) { openDestination(.aggregate(page)) }
             MusicTrackPanel(tracks: tracks, scrollsHorizontally: true,
                             horizontalRowLimit: 3, horizontalInset: Theme.Layout.trackListInset,
                             showsHorizontalPanel: false, showsRowSeparators: false)
@@ -392,7 +475,7 @@ private struct AggregateSectionView: View, Equatable {
 
     private func loading(_ title: String) -> some View {
         VStack(alignment: .leading, spacing: HomeLayout.songHeaderSpacing) {
-            AggregateSectionHeader(provider: provider, title: title)
+            AggregateSectionHeader(provider: provider, title: title, showsMark: showsMark)
             MusicLibraryLoadingView(rowsPerColumn: 3, scrollsHorizontally: true, showsHorizontalPanel: false,
                                     horizontalInset: Theme.Layout.trackListInset)
         }
@@ -400,7 +483,7 @@ private struct AggregateSectionView: View, Equatable {
 
     private func failure(_ title: String, message: String) -> some View {
         VStack(alignment: .leading, spacing: HomeLayout.songHeaderSpacing) {
-            AggregateSectionHeader(provider: provider, title: title)
+            AggregateSectionHeader(provider: provider, title: title, showsMark: showsMark)
             HStack(spacing: Theme.Spacing.control) {
                 Text(message).foregroundStyle(.secondary).lineLimit(2)
                 Button("重试") { Task { await home.load(force: true) } }
@@ -416,11 +499,13 @@ private struct AggregateSectionView: View, Equatable {
 struct AggregateSectionHeader: View {
     let provider: MusicProvider
     let title: String
+    /// Off when the page shows one platform only: the mark would repeat on every header.
+    var showsMark = true
     var action: (() -> Void)?
 
     var body: some View {
         HStack(spacing: Theme.Spacing.small) {
-            PlatformMark(provider: provider, size: 24)
+            if showsMark { PlatformMark(provider: provider, size: 24) }
             SectionHeader(title: LocalizedStringKey(title), action: action)
         }
         .frame(maxWidth: .infinity, minHeight: HomeLayout.songHeaderHeight, alignment: .leading)

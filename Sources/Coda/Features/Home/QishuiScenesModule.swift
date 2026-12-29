@@ -22,10 +22,99 @@ struct QishuiScenesModule: View {
                 if !Task.isCancelled { modeIcons = icons }
             }
         #else
-        QishuiSceneShelf(scenes: shown, isLoading: isLoading)
+        QishuiCompactSceneShelf(scenes: shown, isLoading: isLoading)
         #endif
     }
 }
+
+#if os(iOS)
+/// The listening modes on iPhone and iPad: two rows of compact tiles that
+/// scroll sideways and snap column by column, with the next column peeking in.
+/// Same scenes, same order, same tap action as the macOS shelf below.
+private struct QishuiCompactSceneShelf: View {
+    private static let rows = QishuiHomeStyle.modeRows
+    private static let spacing = QishuiHomeStyle.modeSpacing
+    /// Placeholder slots while the account's modes load.
+    private static let loadingSlots = 16
+
+    let scenes: [QishuiListeningScene]
+    let isLoading: Bool
+    @State private var playback = Playback()
+    @State private var availableWidth: CGFloat = 0
+    @ScaledMetric(relativeTo: .subheadline) private var tileHeight: CGFloat = QishuiHomeStyle.modeTileHeight
+    private let player = PlayerService.shared
+
+    private struct Playback: Equatable {
+        var mode: String?
+        var isPending = false
+        var isPlaying = false
+    }
+
+    /// Scenes, then placeholders while loading.
+    private var slots: [QishuiListeningScene?] {
+        guard isLoading else { return scenes }
+        return scenes.map { $0 } + Array(repeating: nil, count: max(0, Self.loadingSlots - scenes.count))
+    }
+
+    var body: some View {
+        let inset = Theme.Layout.contentInset
+        let width = QishuiHomeStyle.modeTileWidth(available: availableWidth, inset: inset)
+        let slots = slots
+        let columns = (slots.count + Self.rows - 1) / Self.rows
+        ScenePreservingScrollView(.horizontal, showsIndicators: false) {
+            HStack(alignment: .top, spacing: Self.spacing) {
+                ForEach(0..<columns, id: \.self) { column in
+                    VStack(spacing: Self.spacing) {
+                        ForEach(column * Self.rows..<min(column * Self.rows + Self.rows, slots.count), id: \.self) { index in
+                            if let scene = slots[index] {
+                                tile(scene, width: width)
+                            } else {
+                                SkeletonView(cornerRadius: QishuiHomeStyle.modeCornerRadius)
+                                    .frame(width: width, height: tileHeight)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                    }
+                    .frame(height: Self.shelfHeight(tileHeight), alignment: .top)
+                }
+            }
+            .qishuiSnapTargets(inset: inset)
+        }
+        .qishuiSnapping(inset: inset)
+        .compatScrollClipDisabled()
+        .frame(height: Self.shelfHeight(tileHeight))
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { availableWidth = $0 }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("qishuiListeningModes")
+        .onReceive(player.$pendingQishuiScene.combineLatest(player.$source, player.$isPlaying)
+            .map { pending, source, isPlaying in Self.playback(pending: pending, source: source, isPlaying: isPlaying) }
+            .removeDuplicates()) { playback = $0 }
+    }
+
+    private static func shelfHeight(_ tile: CGFloat) -> CGFloat {
+        CGFloat(rows) * tile + CGFloat(rows - 1) * spacing
+    }
+
+    private func tile(_ scene: QishuiListeningScene, width: CGFloat) -> some View {
+        QishuiModeTile(title: scene.title, mode: scene.mode, icon: ListeningModeIcons.image(for: scene.mode),
+                       status: status(of: scene), width: width, height: tileHeight) {
+            player.playQishuiScene(scene)
+        }
+        .equatable()
+    }
+
+    private func status(of scene: QishuiListeningScene) -> ListeningModeCard.Status {
+        guard scene.mode == playback.mode else { return .idle }
+        return playback.isPending ? .loading : .current(isPlaying: playback.isPlaying)
+    }
+
+    private static func playback(pending: QishuiListeningScene?, source: PlaySource, isPlaying: Bool) -> Playback {
+        if let pending { return .init(mode: pending.mode, isPending: true) }
+        guard let feed = source.qishuiFeed, case .scene(let scene) = feed.kind else { return .init() }
+        return .init(mode: scene.mode, isPlaying: isPlaying)
+    }
+}
+#endif
 
 /// The listening-mode cards. Kept apart from the page so playback state
 /// changes re-render only this shelf, and only when the shown scene actually
