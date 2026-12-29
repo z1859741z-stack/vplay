@@ -128,12 +128,41 @@ struct AggregateLibrarySections: View {
     @State private var removing: LibraryPlaylistEntry?
     @State private var creatingFor: MusicProvider?
     @State private var newPlaylistName = ""
+    #if os(iOS)
+    /// Set by the iOS library page: draws the shortcuts, the 「我喜欢的音乐」 card and
+    /// the playlists as a list or a grid instead of the cover grid.
+    var phoneActions: PhoneLibraryQuickActions?
+    @AppStorage(PhoneLibraryPlaylistStyle.storageKey) private var storedStyle = PhoneLibraryPlaylistStyle.list
+    /// The style on screen; set inside the morph's animation, then stored.
+    @State private var shownStyle: PhoneLibraryPlaylistStyle?
+    @State private var entranceShown = false
+    @Namespace private var morphNamespace
+    @Namespace private var zoomNamespace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #endif
+
+    init(sectionSpacing: CGFloat = Theme.Spacing.control, insetsHeaders: Bool = true) {
+        self.sectionSpacing = sectionSpacing
+        self.insetsHeaders = insetsHeaders
+    }
+
+    #if os(iOS)
+    init(phoneActions: PhoneLibraryQuickActions) {
+        self.phoneActions = phoneActions
+    }
+    #endif
 
     private var inset: CGFloat { insetsHeaders ? Theme.Layout.contentInset : 0 }
 
     var body: some View {
         playlistSection
-        if !collections.albums.isEmpty { albumSection }
+        if !collections.albums.isEmpty {
+            #if os(iOS)
+            albumSection.padding(.top, phoneActions == nil ? 0 : Theme.Spacing.control)
+            #else
+            albumSection
+            #endif
+        }
     }
 
     // MARK: - Playlists
@@ -141,49 +170,34 @@ struct AggregateLibrarySections: View {
     private var playlistSection: some View {
         let entries = LibraryPlaylistOrder.apply(LibraryPlaylistOrder.decode(storedOrder), to: defaultEntries)
         return VStack(alignment: .leading, spacing: sectionSpacing) {
-            controls(count: entries.count)
-                .padding(.horizontal, inset)
-            Group {
-                if layout == .byPlatform {
-                    platformShelves(entries)
-                } else if entries.isEmpty {
-                    emptyState
-                } else {
-                    CardGrid {
-                        ForEach(entries) { entry in
-                            Button { openDestination(.playlist(entry.playlist.id)) } label: {
-                                // The platform icon and song count share the cover's corner mark.
-                                PlaylistCoverCard(playlist: entry.playlist, badge: entry.provider,
-                                                  badgeLabel: String(localized: "\(entry.playlist.trackCount) 首"))
-                            }
-                            .buttonStyle(.interactiveCard)
-                            .contextMenu { playlistMenu(entry) }
-                        }
-                    }
-                    .padding(.horizontal, inset)
-                }
+            #if os(iOS)
+            if let phoneActions {
+                phoneContent(entries, actions: phoneActions)
+            } else {
+                classicContent(entries)
             }
-            .alert("重命名歌单", isPresented: Binding(get: { renaming != nil },
-                                                 set: { if !$0 { renaming = nil } })) {
-                TextField("歌单名称", text: $renameText)
-                Button("保存") { if let entry = renaming { rename(entry) } }
-                Button("取消", role: .cancel) {}
-            }
-            .confirmationDialog(removing.map { removalTitle($0) } ?? "",
-                                isPresented: Binding(get: { removing != nil },
-                                                     set: { if !$0 { removing = nil } }),
-                                titleVisibility: .visible,
-                                presenting: removing) { entry in
-                Button(isOwn(entry) ? "删除歌单" : "取消收藏", role: .destructive) { remove(entry) }
-                Button("取消", role: .cancel) {}
-            } message: { entry in
-                Text(isOwn(entry) ? "「\(entry.playlist.name)」将从\(entry.provider.name)账号中删除。"
-                                  : "「\(entry.playlist.name)」将从\(entry.provider.name)的收藏中移除。")
-            }
-            // Each platform's shelf says its own failure.
-            if layout == .merged { failures }
+            #else
+            classicContent(entries)
+            #endif
         }
         .accessibilityElement(children: .contain)
+        .alert("重命名歌单", isPresented: Binding(get: { renaming != nil },
+                                             set: { if !$0 { renaming = nil } })) {
+            TextField("歌单名称", text: $renameText)
+            Button("保存") { if let entry = renaming { rename(entry) } }
+            Button("取消", role: .cancel) {}
+        }
+        .confirmationDialog(removing.map { removalTitle($0) } ?? "",
+                            isPresented: Binding(get: { removing != nil },
+                                                 set: { if !$0 { removing = nil } }),
+                            titleVisibility: .visible,
+                            presenting: removing) { entry in
+            Button(isOwn(entry) ? "删除歌单" : "取消收藏", role: .destructive) { remove(entry) }
+            Button("取消", role: .cancel) {}
+        } message: { entry in
+            Text(isOwn(entry) ? "「\(entry.playlist.name)」将从\(entry.provider.name)账号中删除。"
+                              : "「\(entry.playlist.name)」将从\(entry.provider.name)的收藏中移除。")
+        }
         .alert("新建歌单", isPresented: Binding(get: { creatingFor != nil },
                                              set: { if !$0 { creatingFor = nil } })) {
             TextField("歌单名称", text: $newPlaylistName)
@@ -198,6 +212,257 @@ struct AggregateLibrarySections: View {
             }
         }
     }
+
+    /// The cover grid (or shelves) under the 排序 / + row; macOS and wide windows.
+    @ViewBuilder
+    private func classicContent(_ entries: [LibraryPlaylistEntry]) -> some View {
+        controls(count: entries.count)
+            .padding(.horizontal, inset)
+        Group {
+            if layout == .byPlatform {
+                platformShelves(entries)
+            } else if entries.isEmpty {
+                emptyState
+            } else {
+                CardGrid {
+                    ForEach(entries) { entry in
+                        Button { openDestination(.playlist(entry.playlist.id)) } label: {
+                            // The platform icon and song count share the cover's corner mark.
+                            PlaylistCoverCard(playlist: entry.playlist, badge: entry.provider,
+                                              badgeLabel: String(localized: "\(entry.playlist.trackCount) 首"))
+                        }
+                        .buttonStyle(.interactiveCard)
+                        .contextMenu { playlistMenu(entry) }
+                    }
+                }
+                .padding(.horizontal, inset)
+            }
+        }
+        // Each platform's shelf says its own failure.
+        if layout == .merged { failures }
+    }
+
+    // MARK: - iOS layout
+
+    #if os(iOS)
+    private var currentStyle: PhoneLibraryPlaylistStyle { shownStyle ?? storedStyle }
+
+    private var zoomSourceNamespace: Namespace.ID? {
+        phoneActions?.zoomsIntoPlaylists == true ? zoomNamespace : nil
+    }
+
+    private func motion(_ animation: Animation) -> Animation? {
+        PhoneLibraryMotion.animation(animation, reduceMotion: reduceMotion)
+    }
+
+    @ViewBuilder
+    private func phoneContent(_ entries: [LibraryPlaylistEntry], actions: PhoneLibraryQuickActions) -> some View {
+        let liked = entries.first(where: isLiked)
+        let rest = entries.filter { $0.id != liked?.id }
+        PhoneLibraryQuickActionRow(actions: actions, creatableProviders: creatableProviders) { provider in
+            newPlaylistName = ""
+            creatingFor = provider
+        }
+        .padding(.horizontal, inset)
+        if let liked {
+            PhoneLibraryLikedCard(entry: liked, showsPlatform: showsPlatformBadges,
+                                  onOpen: { openPlaylist(liked) },
+                                  onPlay: {
+                                      PhoneLibraryMotion.lightHaptic()
+                                      CoverFlowPlayback.shared.play(.playlist(liked.playlist.id, name: liked.playlist.name))
+                                  })
+                .libraryZoomSource(liked.id, in: zoomSourceNamespace)
+                .contextMenu { playlistMenu(liked) }
+                .padding(.horizontal, inset)
+                .padding(.top, 10)
+        }
+        phoneHeader(count: entries.count)
+            .padding(.horizontal, inset)
+            .padding(.top, 12)
+        Group {
+            if layout == .byPlatform {
+                VStack(alignment: .leading, spacing: Theme.Spacing.section) {
+                    ForEach(mode.providers) { provider in
+                        phonePlatformSection(provider, items: rest.filter { $0.provider == provider },
+                                             count: entries.filter { $0.provider == provider }.count)
+                    }
+                }
+            } else if rest.isEmpty {
+                if liked == nil { emptyState }
+            } else {
+                phonePlaylists(rest)
+            }
+        }
+        // Rows glide to their new places when the order or grouping changes.
+        .animation(motion(PhoneLibraryMotion.morph), value: storedOrder)
+        .animation(motion(PhoneLibraryMotion.morph), value: layout)
+        .onChange(of: storedOrder) { _ in PhoneLibraryMotion.selectionHaptic() }
+        .onChange(of: layout) { _ in PhoneLibraryMotion.selectionHaptic() }
+        .onAppear { if !entranceShown { entranceShown = true } }
+        if layout == .merged { failures }
+    }
+
+    private func phonePlatformSection(_ provider: MusicProvider, items: [LibraryPlaylistEntry], count: Int) -> some View {
+        let error = mode.libraries[provider]?.error
+        return VStack(alignment: .leading, spacing: sectionSpacing) {
+            PlatformSectionHeader(provider: provider, count: count) {
+                openDestination(.platformPlaylists(provider))
+            }
+            .padding(.horizontal, inset)
+            if items.isEmpty {
+                Group {
+                    if mode.loadingProviders.contains(provider) {
+                        ProgressView()
+                    } else if let error {
+                        HStack(spacing: Theme.Spacing.small) {
+                            Text(error).lineLimit(2)
+                            Button("重试") { Task { await mode.refresh(force: true) } }
+                        }
+                    } else if count == 0 {
+                        Text("暂无歌单")
+                    }
+                }
+                .font(Theme.Typography.secondary)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, minHeight: count == 0 ? 80 : 0)
+            } else {
+                phonePlaylists(items)
+                if let error {
+                    HStack(spacing: Theme.Spacing.small) {
+                        Text(error).lineLimit(2).foregroundStyle(.secondary)
+                        Button("重试") { Task { await mode.refresh(force: true) } }
+                    }
+                    .font(Theme.Typography.secondary)
+                    .padding(.horizontal, inset)
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder
+    private func phonePlaylists(_ items: [LibraryPlaylistEntry]) -> some View {
+        if currentStyle == .grid {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)],
+                      alignment: .leading, spacing: 16) {
+                ForEach(Array(items.enumerated()), id: \.element.id) { index, entry in
+                    Button { openPlaylist(entry) } label: {
+                        PhoneLibraryPlaylistTile(entry: entry, showsPlatform: showsPlatformBadges,
+                                                 namespace: morphNamespace, zoomNamespace: zoomSourceNamespace)
+                    }
+                    .buttonStyle(.libraryPress)
+                    .contextMenu { playlistMenu(entry) }
+                    .modifier(PhoneLibraryEntrance(index: index, isShown: entranceShown))
+                }
+            }
+            .padding(.horizontal, inset)
+        } else {
+            LazyVStack(spacing: 0) {
+                ForEach(Array(items.enumerated()), id: \.element.id) { index, entry in
+                    Button { openPlaylist(entry) } label: {
+                        PhoneLibraryPlaylistRow(entry: entry, showsPlatform: showsPlatformBadges,
+                                                namespace: morphNamespace, zoomNamespace: zoomSourceNamespace)
+                    }
+                    .buttonStyle(CardPressStyle(pressScale: 0.97))
+                    .contextMenu { playlistMenu(entry) }
+                    .overlay(alignment: .top) {
+                        if index > 0 {
+                            Rectangle()
+                                .fill(Color(uiColor: .separator))
+                                .frame(height: 0.5)
+                                .padding(.leading, 82)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .modifier(PhoneLibraryEntrance(index: index, isShown: entranceShown))
+                }
+            }
+            .padding(.vertical, 2)
+            .phoneLibrarySurface()
+            .padding(.horizontal, inset)
+        }
+    }
+
+    private func phoneHeader(count: Int) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("歌单")
+                    .font(.system(size: 21, weight: .bold))
+                Text(verbatim: "\(count)")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
+            }
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: 0)
+            Menu {
+                sortMenuItems(count: count)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.up.arrow.down")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("排序")
+                        .font(.system(size: 13, weight: .medium))
+                }
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 12)
+                .frame(height: 32)
+                .background(Capsule().fill(Color(uiColor: .secondarySystemBackground)))
+                .contentShape(Capsule())
+            }
+            .modifier(BorderlessMenu())
+            .accessibilityLabel("排序与显示方式")
+            .accessibilityValue(Text(layout.title))
+            styleToggle
+        }
+        .aboveHorizontalScroller()
+    }
+
+    private var styleToggle: some View {
+        HStack(spacing: 0) {
+            styleButton(.list, icon: "list.bullet", label: "列表")
+            styleButton(.grid, icon: "square.grid.2x2", label: "网格")
+        }
+        .padding(2)
+        .background(Capsule().fill(Color(uiColor: .secondarySystemBackground)))
+    }
+
+    private func styleButton(_ style: PhoneLibraryPlaylistStyle, icon: String, label: LocalizedStringKey) -> some View {
+        let isOn = currentStyle == style
+        return Button {
+            guard currentStyle != style else { return }
+            PhoneLibraryMotion.selectionHaptic()
+            withAnimation(motion(PhoneLibraryMotion.morph)) { shownStyle = style }
+            storedStyle = style
+        } label: {
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(isOn ? Color.primary : Color.secondary)
+                .frame(width: 34, height: 28)
+                .background {
+                    if isOn {
+                        Capsule()
+                            .fill(Color(uiColor: .systemBackground))
+                            .shadow(color: .black.opacity(0.08), radius: 2, y: 1)
+                            .matchedGeometryEffect(id: "styleToggle", in: morphNamespace)
+                    }
+                }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(label))
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+
+    /// Opens a playlist, zooming it out of its cover where the page allows.
+    private func openPlaylist(_ entry: LibraryPlaylistEntry) {
+        if phoneActions?.zoomsIntoPlaylists == true {
+            LibraryZoomTransition.prepare(playlistID: entry.playlist.id, sourceID: entry.id, namespace: zoomNamespace)
+        }
+        openDestination(.playlist(entry.playlist.id))
+    }
+    #endif
 
     // MARK: - By platform
 
@@ -418,20 +683,26 @@ struct AggregateLibrarySections: View {
         .aboveHorizontalScroller()
     }
 
+    /// The 排序 menu's items: the grouping, then the order sheet.
+    @ViewBuilder
+    private func sortMenuItems(count: Int) -> some View {
+        Picker("显示方式", selection: $layout) {
+            ForEach(LibraryPlaylistLayout.allCases) { option in
+                Label(option.title, systemImage: option.systemImage).tag(option)
+            }
+        }
+        .pickerStyle(.inline)
+        Divider()
+        Button { isReordering = true } label: {
+            Label("调整歌单顺序…", systemImage: "arrow.up.arrow.down")
+        }
+        .disabled(count < 2)
+    }
+
     /// The order of the playlists, and whether they show as one grid or one shelf per platform.
     private func sortMenu(count: Int) -> some View {
         Menu {
-            Picker("显示方式", selection: $layout) {
-                ForEach(LibraryPlaylistLayout.allCases) { option in
-                    Label(option.title, systemImage: option.systemImage).tag(option)
-                }
-            }
-            .pickerStyle(.inline)
-            Divider()
-            Button { isReordering = true } label: {
-                Label("调整歌单顺序…", systemImage: "arrow.up.arrow.down")
-            }
-            .disabled(count < 2)
+            sortMenuItems(count: count)
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "arrow.up.arrow.down")

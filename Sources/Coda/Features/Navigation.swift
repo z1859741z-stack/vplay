@@ -212,6 +212,10 @@ struct DestinationsModifier: ViewModifier {
             .environment(\.pushedDestination, destination)
             .playerContentInset()
             .appNavigationBarBackground()
+            #if os(iOS)
+            // A playlist opened from the library zooms out of its cover (iOS 18+).
+            .modifier(LibraryZoomDestination(destination: destination))
+            #endif
         }
     }
 

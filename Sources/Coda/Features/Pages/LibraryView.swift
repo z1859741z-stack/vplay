@@ -73,15 +73,49 @@ struct LibraryView: View {
             VStack(alignment: .leading, spacing: Theme.Spacing.section) {
                 // The section spacing, then the account header's top padding.
                 AppTabRootTitleHeader(pageGapBelow: Theme.Spacing.section + Theme.Spacing.component)
+                #if os(iOS)
+                phoneLibrary
+                #else
                 accountHeader
                     .padding(.horizontal, phoneLayout.contentInset)
                     .padding(.top, Theme.Spacing.component)
                 if !aggregate.providers.isEmpty { AggregateLibrarySections() }
+                #endif
                 PlayerClearanceSpacer()
             }
             .appTabRootTitleLift()
         }
     }
+
+    #if os(iOS)
+    /// iOS / iPadOS: the compact profile card, the labeled shortcuts, 「我喜欢的音乐」
+    /// and the playlists as a list or a grid (see PhoneLibrary.swift).
+    private var phoneLibrary: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.control) {
+            PhoneLibraryProfileCard(entries: LibraryAccountEntry.enabled,
+                                    extras: profileExtras,
+                                    onLogin: { showLogin = true })
+                .padding(.horizontal, phoneLayout.contentInset)
+            if aggregate.providers.isEmpty {
+                PhoneLibraryQuickActionRow(actions: quickActions)
+                    .padding(.horizontal, phoneLayout.contentInset)
+            } else {
+                AggregateLibrarySections(phoneActions: quickActions)
+            }
+        }
+        .padding(.top, Theme.Spacing.small)
+    }
+
+    private var quickActions: PhoneLibraryQuickActions {
+        PhoneLibraryQuickActions(
+            hasCloud: aggregate.hasCloud,
+            onCloud: { openPhoneShortcut(.cloud) },
+            onRecents: { openPhoneShortcut(.recents, requiresLogin: false) },
+            onDownloads: { openPhoneShortcut(.downloaded, requiresLogin: false) },
+            zoomsIntoPlaylists: isPhone && UIDevice.current.userInterfaceIdiom == .phone
+        )
+    }
+    #endif
 
     private var accountHeader: some View {
         LibraryAccountHeader(
