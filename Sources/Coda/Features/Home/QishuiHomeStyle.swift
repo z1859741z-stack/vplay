@@ -61,14 +61,8 @@ struct QishuiHeroCard: View {
         Color.clear
             .frame(maxWidth: .infinity)
             .frame(height: QishuiHomeStyle.heroHeight)
-            .background(provider.palette[2])
-            .overlay { CachedAsyncImage(url: coverURL) }
-            .overlay {
-                LinearGradient(stops: [.init(color: .black.opacity(0), location: 0.35),
-                                       .init(color: .black.opacity(0.3), location: 0.62),
-                                       .init(color: .black.opacity(0.72), location: 1)],
-                               startPoint: .top, endPoint: .bottom)
-            }
+            // A fresh 汽水推荐 batch's covers, crossfading, tinted from the shown one.
+            .overlay { QishuiHeroArtwork(fallbackURL: coverURL, fallbackTint: provider.palette[2]) }
             .overlay(alignment: .bottomLeading) { labels }
             .overlay(alignment: .topLeading) { mark }
             .clipShape(shape)

@@ -242,7 +242,12 @@ private struct AggregateFeatureCard: View, Equatable {
         switch feature.action {
         case .fm(let provider): player.startFM(provider: provider)
         case .qqScene: player.startFM(provider: .qq, qqScene: .guessYouLike)
-        case .qishuiScene: player.playQishuiScene(.defaultRecommendation)
+        case .qishuiScene:
+            #if os(iOS)
+            // The hero plays the batch it shows, from the cover on screen.
+            if isHero, !QishuiHeroFeed.isHeroSource(player.source), QishuiHeroFeed.shared.playShown() { return }
+            #endif
+            player.playQishuiScene(.defaultRecommendation)
         case .open:
             if !feature.tracks.isEmpty {
                 player.play(tracks: feature.tracks, source: .none)

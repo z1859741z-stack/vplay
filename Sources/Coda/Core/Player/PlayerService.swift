@@ -160,10 +160,32 @@ final class PlayerService: ObservableObject {
     @Published private(set) var pendingQishuiScene: QishuiListeningScene?
     @Published private var fmLoadID: UUID?
 
+    /// The spinner waits ~400ms after a song change: a song resolved ahead
+    /// starts within that, and a spinner flashing up for it reads as lag.
     var showsPlaybackLoading: Bool {
         isLoadingQishuiFeed || fmLoadID != nil
-            || (isPlaying && (trackResolution?.generation == resolveGeneration || isBuffering))
+            || (isPlaying && loadingGraceElapsed && (trackResolution?.generation == resolveGeneration || isBuffering))
     }
+    @Published private var loadingGraceElapsed = true
+    private var loadingGraceTask: Task<Void, Never>?
+    static let loadingGrace: UInt64 = 400_000_000
+
+    // MARK: Resolve ahead
+    /// The next songs' stream answers, found while the current one plays, so a
+    /// skip or the end of a song starts from a known address instead of asking
+    /// the platform (and, for 汽水, its signer and the file's header) again.
+    private struct AheadResolution {
+        let resolution: PlaybackSourceResolver.Resolution
+        let goal: QualityRace.Goal
+        let expires: Date
+    }
+    private var aheadResolutions: [Int: AheadResolution] = [:]
+    private var aheadTasks: [Int: Task<Void, Never>] = [:]
+    /// The generation whose song has asked ahead at its start / at 70%.
+    private var aheadAskedAtStart = -1
+    private var aheadAskedLate = -1
+    /// When the current song was asked for, for the start-latency log.
+    private var startLatencyMark: (generation: Int, at: Date, ahead: Bool)?
     @Published private var trackResolution: (generation: Int, task: Task<Void, Never>)?
     private var qishuiPrefetch: (trackID: String, quality: AudioQuality, task: Task<Void, Never>)?
     @Published private(set) var isPlaying = false {
@@ -612,6 +634,80 @@ final class PlayerService: ObservableObject {
         }
     }
     #endif
+
+    // MARK: - Resolve ahead
+
+    /// One second into a song, and again at 70%, the next song (two for a
+    /// 汽水 feed) is resolved: the platform's address, and for 汽水 the
+    /// stream header the decryptor needs, which `EncryptedAudio` keeps.
+    private func considerResolvingAhead(at seconds: TimeInterval) {
+        guard isPlaying, engine.state == .playing else { return }
+        let generation = resolveGeneration
+        if seconds >= 1, aheadAskedAtStart != generation {
+            aheadAskedAtStart = generation
+            resolveAhead()
+        } else if duration > 0, seconds >= duration * 0.7, aheadAskedLate != generation {
+            aheadAskedLate = generation
+            resolveAhead()
+        }
+    }
+
+    private func resolveAhead() {
+        guard networkState.connected || !networkState.isKnown, !usesOfflineQueue else { return }
+        let count = source.qishuiFeed != nil ? 2 : 1
+        let upcoming = Array(nextCandidates().map(\.track).prefix(count))
+        let wanted = Set(upcoming.map(\.id))
+        for (id, task) in aheadTasks where !wanted.contains(id) {
+            task.cancel()
+            aheadTasks[id] = nil
+        }
+        for id in aheadResolutions.keys where !wanted.contains(id) { aheadResolutions[id] = nil }
+        let goal = QualityRace.Goal.current
+        for track in upcoming {
+            guard aheadTasks[track.id] == nil, !DownloadManager.shared.isDownloaded(trackID: track.id) else { continue }
+            if let held = aheadResolutions[track.id], held.goal == goal, held.expires > Date() { continue }
+            let id = track.id
+            aheadTasks[id] = Task { [weak self] in
+                let started = Date()
+                let resolution = await PlaybackSourceResolver.resolve(track)
+                guard !Task.isCancelled, let self else { return }
+                self.aheadTasks[id] = nil
+                guard let url = resolution.url, !resolution.isTrial else { return }
+                let expires = Self.aheadExpiry(of: url)
+                self.aheadResolutions[id] = AheadResolution(resolution: resolution, goal: goal, expires: expires)
+                PlaybackDiagnostics.note("ahead \(id) resolved in \(Int(Date().timeIntervalSince(started) * 1000))ms "
+                    + "valid \(Int(expires.timeIntervalSinceNow))s")
+            }
+        }
+    }
+
+    /// A held answer for the song, once: still valid, for the same goal.
+    private func takeAheadResolution(for track: Track) -> PlaybackSourceResolver.Resolution? {
+        guard let held = aheadResolutions.removeValue(forKey: track.id) else { return nil }
+        guard held.goal == QualityRace.Goal.current, held.expires > Date(), let url = held.resolution.url else {
+            PlaybackDiagnostics.note("ahead \(track.id) dropped (expired or quality changed)")
+            return nil
+        }
+        if url.isFileURL, !FileManager.default.fileExists(atPath: url.path) { return nil }
+        PlaybackDiagnostics.note("ahead \(track.id) used")
+        return held.resolution
+    }
+
+    /// When a stream address stops working: its own expiry when it names one
+    /// (less a margin), at most 10 minutes; 3 minutes when it does not say.
+    nonisolated static func aheadExpiry(of url: URL, now: Date = Date()) -> Date {
+        if url.isFileURL { return now.addingTimeInterval(30 * 60) }
+        let names: Set<String> = ["x-expires", "expires", "expire", "x-expire", "e", "deadline", "auth_expire"]
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        for item in items where names.contains(item.name.lowercased()) {
+            guard let value = item.value, let stamp = Double(value) else { continue }
+            let seconds = stamp > 1e12 ? stamp / 1000 : stamp
+            guard seconds > now.timeIntervalSince1970 else { continue }
+            let expires = Date(timeIntervalSince1970: seconds - 45)
+            return min(expires, now.addingTimeInterval(10 * 60))
+        }
+        return now.addingTimeInterval(3 * 60)
+    }
 
     // MARK: - Entry points
 
@@ -1264,6 +1360,7 @@ final class PlayerService: ObservableObject {
     private func samplePlaybackClock() {
         guard !isScrubbing, pendingSeek == nil,
               let seconds = engine.currentPlaybackTime, seconds.isFinite else { return }
+        considerResolvingAhead(at: seconds)
         samplePlaybackReporting(position: seconds, advancing: isPlaying && engine.state == .playing && !isBuffering)
         updateLyricsCursor(at: seconds)
         if let actualDuration = engine.playbackDuration(referenceDuration: currentTrack?.duration ?? duration), abs(actualDuration - duration) > 0.1 {
@@ -1605,6 +1702,14 @@ final class PlayerService: ObservableObject {
         AudioSpectrum.shared.beginPreparing()
         resolveGeneration += 1
         let generation = resolveGeneration
+        startLatencyMark = (generation, Date(), aheadResolutions[track.id] != nil)
+        loadingGraceTask?.cancel()
+        loadingGraceElapsed = false
+        loadingGraceTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: Self.loadingGrace)
+            guard !Task.isCancelled, let self, self.resolveGeneration == generation else { return }
+            self.loadingGraceElapsed = true
+        }
         if advancingAfterFailure {
             advancingAfterFailure = false
         } else {
@@ -1756,7 +1861,17 @@ final class PlayerService: ObservableObject {
             if pass > 0 { streamOrigin.bestFor = nil }
             pass += 1
             let fresh = official == nil ? streamOrigin.bestFor : nil
-            let resolution = await PlaybackSourceResolver.resolve(track, official: official, excluding: attempts.excluded)
+            let resolution: PlaybackSourceResolver.Resolution
+            // A resolve ahead already under way for this song is joined, not repeated.
+            if pass == 1, official == nil, attempts.excluded.isEmpty, let running = aheadTasks[track.id] {
+                await running.value
+                guard generation == resolveGeneration else { return nil }
+            }
+            if pass == 1, official == nil, attempts.excluded.isEmpty, let ahead = takeAheadResolution(for: track) {
+                resolution = ahead
+            } else {
+                resolution = await PlaybackSourceResolver.resolve(track, official: official, excluding: attempts.excluded)
+            }
             guard generation == resolveGeneration, !requiresActivePlayback || isPlaying else { return nil }
             attempts.resolved(resolution.attemptedSources)
             official = official ?? resolution.official
@@ -2036,6 +2151,11 @@ final class PlayerService: ObservableObject {
                 PlaybackDiagnostics.note("engine \(self.engine.state) at=\(Int(self.livePlaybackTime)) app=\(Self.appStateName)")
             }
             self.isBuffering = self.engine.state == .loading
+            if self.engine.state == .playing, let mark = self.startLatencyMark, mark.generation == generation {
+                self.startLatencyMark = nil
+                PlaybackDiagnostics.note("start latency \(track.id) \(Int(Date().timeIntervalSince(mark.at) * 1000))ms"
+                    + " ahead=\(mark.ahead)")
+            }
             self.updateLyricsCursor(at: self.livePlaybackTime)
             NowPlayingManager.shared.updateElapsed(self.livePlaybackTime, rate: Double(self.engine.rate))
         }
