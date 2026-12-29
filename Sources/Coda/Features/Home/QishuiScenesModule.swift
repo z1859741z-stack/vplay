@@ -59,7 +59,7 @@ private struct QishuiCompactSceneShelf: View {
     var body: some View {
         let inset = Theme.Layout.contentInset
         let width = QishuiHomeStyle.modeTileWidth(available: availableWidth, inset: inset)
-        let slots = slots
+        let slots = self.slots
         let columns = (slots.count + Self.rows - 1) / Self.rows
         ScenePreservingScrollView(.horizontal, showsIndicators: false) {
             HStack(alignment: .top, spacing: Self.spacing) {
