@@ -1,0 +1,78 @@
+name: iOS unsigned IPA (Coda 0.1.7 tap cover)
+
+# Same iOS build as upstream release.yml ("Build unsigned iOS IPA"), without
+# the macOS/Sparkle/release steps. Build number = 100 + commit count, as upstream.
+on:
+  push:
+    branches: [coda-017-tap]
+    paths-ignore: ["site/**", "docs/**", "*.md"]
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "runs-on label (macos-26 / macos-15 / macos-15-intel)"
+        default: macos-26
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-unsigned-017-tap-${{ github.ref }}-${{ inputs.runner || 'macos-26' }}
+  cancel-in-progress: true
+
+jobs:
+  ipa:
+    runs-on: ${{ inputs.runner || 'macos-26' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Select Xcode (pinned 26.3 like upstream, else newest 26.x)
+        run: |
+          if [ -d /Applications/Xcode_26.3.app ]; then X=/Applications/Xcode_26.3.app
+          else X=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1); fi
+          echo "DEVELOPER_DIR=$X/Contents/Developer" >> "$GITHUB_ENV"
+          echo "Using $X"
+
+      - name: Versions
+        run: |
+          xcodebuild -version
+          VERSION=$(awk -F' = ' '/^MARKETING_VERSION/ {print $2}' "Sources/iOS&iPadOS/Config/Shared.xcconfig" | tr -d ' ')
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "BUILD_NUMBER=$((100 + $(git rev-list --count HEAD)))" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
+
+      - name: Build unsigned iOS app
+        run: |
+          set -o pipefail
+          xcodebuild -workspace ios/CodaIOS.xcworkspace -scheme CodaIOS \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/ios-dd" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            build 2>&1 | tee "$RUNNER_TEMP/build.log" | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
+          grep -q "BUILD SUCCEEDED" "$RUNNER_TEMP/build.log" || { grep -n -B2 -A6 "error:" "$RUNNER_TEMP/build.log" | head -300; exit 1; }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-log
+          path: ${{ runner.temp }}/build.log
+          retention-days: 7
+
+      - name: Package IPA
+        run: |
+          APP="$RUNNER_TEMP/ios-dd/Build/Products/Release-iphoneos/CodaIOS.app"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" -c "Print :CFBundleShortVersionString" -c "Print :CFBundleVersion" "$APP/Info.plist"
+          mkdir -p "$RUNNER_TEMP/payload/Payload" dist
+          cp -R "$APP" "$RUNNER_TEMP/payload/Payload/"
+          NAME="Coda-iOS-$VERSION-tapcover-$SHORT_SHA-unsigned.ipa"
+          (cd "$RUNNER_TEMP/payload" && zip -qry "$GITHUB_WORKSPACE/dist/$NAME" Payload)
+          ls -la dist; shasum -a 256 dist/*.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coda-017-tapcover-ipa
+          path: dist/*.ipa
+          retention-days: 30

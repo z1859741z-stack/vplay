@@ -658,9 +658,19 @@ struct NowPlayingView: View {
 
     @ViewBuilder
     private func portraitArtworkLink(size: CGFloat, expanded: Bool) -> some View {
-        if let album = player.currentTrack?.album, album.id != 0 {
+        if player.currentTrack != nil {
+            // Tap the cover to switch between the large artwork and the lyrics
+            // (same as the lyrics button); the album stays in the ••• menu.
             Button {
-                openTrackDestination(.album(album.id))
+                var transaction = Transaction(animation: nil)
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    portraitControlsCollapsed = false
+                }
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                showsSingleColumnLyrics = expanded
+                playlistTrack = nil
+                iPadPanel = .lyrics
             } label: {
                 Color.clear
                     .frame(width: size, height: size)
@@ -668,7 +678,7 @@ struct NowPlayingView: View {
             }
             .buttonStyle(.plain)
             .noFocusRing()
-            .accessibilityLabel("打开专辑：\(album.name)")
+            .accessibilityLabel(expanded ? "显示歌词" : "显示大封面")
             .accessibilityIdentifier(expanded ? "portraitLargeArtwork" : "portraitSmallArtwork")
         } else {
             Color.clear.frame(width: size, height: size)
