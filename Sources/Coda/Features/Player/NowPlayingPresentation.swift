@@ -81,6 +81,12 @@ struct IOSNowPlayingPresentation<Content: View>: View {
     var deferDismissCompletion: (@escaping () -> Void) -> Void
     @ViewBuilder var content: () -> Content
     @State private var isDismissing = false
+    @ObservedObject private var listenTogether = ListenTogetherController.shared
+    @ObservedObject private var account = AccountStore.shared
+
+    /// While the 一起听 pill sits where the handle is, the pill stands in for
+    /// the handle: the grey capsule is not drawn over its text.
+    private var pillShown: Bool { listenTogether.showsStatusPill(account: account) }
 
     var body: some View {
         GeometryReader { proxy in
@@ -106,6 +112,13 @@ struct IOSNowPlayingPresentation<Content: View>: View {
                         .accessibilityLabel("下拉关闭播放页")
                         .accessibilityAction(named: Text("关闭播放页")) { dismiss() }
                 }
+
+                // 一起听: above the handle's hit area, so a tap on the pill
+                // opens the sheet instead of falling into the handle.
+                ListenTogetherStatusPill()
+                    .environmentObject(account)
+                    .environment(\.colorScheme, .dark)
+                    .padding(.top, isPad ? 18 : 2)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -123,7 +136,7 @@ struct IOSNowPlayingPresentation<Content: View>: View {
 
     private var indicator: some View {
         Capsule()
-            .fill(.white.opacity(UIDevice.current.userInterfaceIdiom == .pad ? 0.38 : 0.52))
+            .fill(.white.opacity(pillShown ? 0 : UIDevice.current.userInterfaceIdiom == .pad ? 0.38 : 0.52))
             .frame(width: UIDevice.current.userInterfaceIdiom == .pad ? 44 : NowPlayingPresentationMetrics.indicatorWidth,
                    height: NowPlayingPresentationMetrics.indicatorHeight)
             .padding(.top, UIDevice.current.userInterfaceIdiom == .pad ? 1 : NowPlayingPresentationMetrics.indicatorTopSpacing)

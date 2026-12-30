@@ -113,13 +113,8 @@ struct NowPlayingView: View {
             .modifier(ScreenAwakeRequest(reason: "lyrics", enabled: lyricsKeepScreenAwake(size: geo.size)))
             #endif
             .environment(\.playlistPanelSelected, playlistTrack != nil)
-            #if os(iOS)
-            // 一起听: friend's avatar and status, only while a NetEase room is open.
-            .overlay(alignment: .top) {
-                ListenTogetherStatusPill()
-                    .padding(.top, UIDevice.current.userInterfaceIdiom == .pad ? 18 : 2)
-            }
-            #endif
+            // 一起听's status pill is drawn by IOSNowPlayingPresentation, above
+            // the dismiss handle's hit area, so taps reach it.
             #if os(macOS)
             .overlay(alignment: .top) {
                 DesktopPlayerHandle(close: close)

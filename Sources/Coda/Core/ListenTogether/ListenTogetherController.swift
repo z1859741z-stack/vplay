@@ -90,7 +90,33 @@ final class ListenTogetherController: ObservableObject {
         account.provider == .netease && account.isLoggedIn && ListenTogetherClient.isPluginCapable
     }
 
-    func present(from origin: SheetOrigin) { sheetOrigin = origin }
+    /// Opens the sheet. Deferred a tick so a tap from a closing menu still
+    /// presents, and a stale origin left by a presentation that never showed
+    /// is cleared first (setting the same value again would change nothing).
+    func present(from origin: SheetOrigin) {
+        if sheetOrigin != nil { sheetOrigin = nil }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            self?.sheetOrigin = origin
+        }
+    }
+
+    /// Whether the now-playing status pill is on screen.
+    func showsStatusPill(account: AccountStore) -> Bool {
+        guard Self.isAvailable(account: account), room != nil else { return false }
+        switch phase {
+        case .waiting, .connected, .reconnecting, .resumable: return true
+        default: return false
+        }
+    }
+
+    /// The room this app was in, kept across launches so only a session it
+    /// really had can be offered as 「继续一起听」.
+    private static let persistedRoomKey = "listenTogether.activeRoomID"
+    private static var persistedRoomID: String? {
+        get { UserDefaults.standard.string(forKey: persistedRoomKey) }
+        set { UserDefaults.standard.set(newValue, forKey: persistedRoomKey) }
+    }
 
     // MARK: - Starting
 
@@ -158,6 +184,14 @@ final class ListenTogetherController: ObservableObject {
         restoreChecked = true
         guard let existing = try? await client.status(), let uid = try? await client.me() else { return }
         guard room == nil else { return }
+        // Only a room this app itself was in when it closed can be continued;
+        // a room the server still lists (opened in the official app, or left
+        // over) is not ours to offer.
+        guard let ownRoomID = Self.persistedRoomID, ownRoomID == existing.id else {
+            log("启动时服务器仍有房间 \(existing.id)，但不是本机上次的会话，忽略")
+            Self.persistedRoomID = nil
+            return
+        }
         log("启动时发现仍在房间 \(existing.id)")
         room = existing
         selfID = uid
@@ -203,6 +237,7 @@ final class ListenTogetherController: ObservableObject {
         if PlayerService.shared.listenTogetherHooks === self { PlayerService.shared.listenTogetherHooks = nil }
         engine = nil
         room = nil
+        Self.persistedRoomID = nil
         friend = nil
         shareURL = nil
         unplayableNotice = nil
@@ -224,6 +259,7 @@ final class ListenTogetherController: ObservableObject {
         loop?.cancel()
         observers.removeAll()
         room = joined
+        Self.persistedRoomID = joined.id
         self.selfID = selfID
         isCreator = creator
         engine = ListenTogetherSyncEngine(selfID: selfID, isCreator: creator)

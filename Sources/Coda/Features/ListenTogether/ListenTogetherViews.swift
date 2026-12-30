@@ -39,13 +39,7 @@ struct ListenTogetherStatusPill: View {
     @EnvironmentObject private var account: AccountStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var visible: Bool {
-        guard ListenTogetherController.isAvailable(account: account) else { return false }
-        switch controller.phase {
-        case .waiting, .connected, .reconnecting, .resumable: return controller.room != nil
-        default: return false
-        }
-    }
+    private var visible: Bool { controller.showsStatusPill(account: account) }
 
     var body: some View {
         ZStack {
