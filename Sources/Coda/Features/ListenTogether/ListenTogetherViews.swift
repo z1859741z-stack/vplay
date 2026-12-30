@@ -30,6 +30,46 @@ extension View {
     }
 }
 
+// MARK: - Toolbar button
+
+/// 「一起听」 in the now-playing bottom bar, left of 歌曲评论: same size and
+/// style as its neighbours. Only on NetEase (signed in); tinted with a dot
+/// while a session is open (green once the friend is connected).
+struct ListenTogetherToolbarButton: View {
+    @ObservedObject private var controller = ListenTogetherController.shared
+    @EnvironmentObject private var account: AccountStore
+
+    var body: some View {
+        if ListenTogetherController.isAvailable(account: account) {
+            let active = controller.room != nil
+            Button { controller.present(from: .nowPlaying) } label: {
+                Image(systemName: active ? "person.2.fill" : "person.2")
+                    .font(.system(size: 20, weight: .medium))
+                    .foregroundStyle(active ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(.white.opacity(0.65)))
+                    .frame(width: 44, height: 44)
+                    .overlay(alignment: .topTrailing) {
+                        if active {
+                            ListenTogetherLiveDot(color: dotColor, animating: controller.phase == .connected)
+                                .padding(.top, 9)
+                                .padding(.trailing, 5)
+                        }
+                    }
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.pressable)
+            .accessibilityLabel(active ? String(localized: "一起听中") : String(localized: "一起听"))
+        }
+    }
+
+    private var dotColor: Color {
+        switch controller.phase {
+        case .connected: .green
+        case .reconnecting: .orange
+        default: .white.opacity(0.7)
+        }
+    }
+}
+
 // MARK: - Status pill
 
 /// A small capsule at the top of the player while a room is open: the

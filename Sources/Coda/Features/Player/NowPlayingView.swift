@@ -113,8 +113,6 @@ struct NowPlayingView: View {
             .modifier(ScreenAwakeRequest(reason: "lyrics", enabled: lyricsKeepScreenAwake(size: geo.size)))
             #endif
             .environment(\.playlistPanelSelected, playlistTrack != nil)
-            // 一起听's status pill is drawn by IOSNowPlayingPresentation, above
-            // the dismiss handle's hit area, so taps reach it.
             #if os(macOS)
             .overlay(alignment: .top) {
                 DesktopPlayerHandle(close: close)
@@ -804,6 +802,9 @@ struct NowPlayingView: View {
                 .layoutPriority(-1)
             Spacer(minLength: 12)
             HStack(spacing: Theme.Spacing.small) {
+                #if os(iOS)
+                ListenTogetherToolbarButton()
+                #endif
                 iPadPanelButton("text.bubble", label: "歌曲评论", selected: iPadPanel == .comments && playlistTrack == nil) {
                     if let track = player.currentTrack, iPadComments?.trackID != track.id {
                         iPadComments = SongCommentsStore(track: track)
@@ -1063,6 +1064,9 @@ struct NowPlayingView: View {
 
     private func playbackPanelButtons(singleColumn: Bool = false) -> some View {
         HStack(spacing: Theme.Spacing.small) {
+                #if os(iOS)
+                ListenTogetherToolbarButton()
+                #endif
                 iPadPanelButton("text.bubble", label: "歌曲评论", selected: iPadPanel == .comments && playlistTrack == nil) {
                     if let track = player.currentTrack, iPadComments?.trackID != track.id {
                         iPadComments = SongCommentsStore(track: track)
