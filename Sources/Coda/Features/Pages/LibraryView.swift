@@ -33,6 +33,9 @@ struct LibraryView: View {
                 }
             }
         }
+        #if os(iOS)
+        .listenTogetherSheet(from: .library)
+        #endif
         .sheet(isPresented: $showSettings) {
             NavigationStack {
                 SettingsView()
@@ -152,6 +155,14 @@ struct LibraryView: View {
         extras.append(LibraryShortcut(title: String(localized: "听歌报告"), icon: "chart.pie") {
             openPhoneShortcut(.listeningReport, requiresLogin: false)
         })
+        #if os(iOS)
+        // 一起听 with a friend on the official NetEase app; NetEase only.
+        if ListenTogetherController.isAvailable(account: account) {
+            extras.append(LibraryShortcut(title: String(localized: "一起听"), icon: "person.2") {
+                ListenTogetherController.shared.present(from: .library)
+            })
+        }
+        #endif
         return extras
     }
 }

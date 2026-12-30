@@ -1,0 +1,35 @@
+name: 一起听 unit tests (sync state machine)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [coda-017-ui]
+    paths:
+      - "Sources/Coda/Core/ListenTogether/**"
+      - "Tests/CodaCoreTests/ListenTogetherSyncTests.swift"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode (newest 26.x, else 16.4)
+        run: |
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          [ -z "$X" ] && X=$(ls -d /Applications/Xcode_16.4*.app | tail -1)
+          echo "DEVELOPER_DIR=$X/Contents/Developer" >> "$GITHUB_ENV"
+          echo "Using $X"
+      - name: swift test --filter ListenTogether
+        run: |
+          set -o pipefail
+          swift test --filter "ListenTogether" 2>&1 | tee test.log | grep -E "error:|✘|✔ Test run|Test run with|passed|failed" | tail -80
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: listen-together-test-log
+          path: test.log
+          retention-days: 7

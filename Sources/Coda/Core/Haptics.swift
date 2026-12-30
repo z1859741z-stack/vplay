@@ -14,6 +14,7 @@ enum Haptics {
     private static var suppressDepth = 0
     private static let impact = UIImpactFeedbackGenerator(style: .light)
     private static let selection = UISelectionFeedbackGenerator()
+    private static let notification = UINotificationFeedbackGenerator()
 
     private static var allowed: Bool {
         suppressDepth == 0 && UIApplication.shared.applicationState == .active
@@ -33,6 +34,14 @@ enum Haptics {
         #if os(iOS)
         guard allowed else { return }
         selection.selectionChanged()
+        #endif
+    }
+
+    /// Something finished: joined, a friend arrived (一起听).
+    static func success() {
+        #if os(iOS)
+        guard allowed else { return }
+        notification.notificationOccurred(.success)
         #endif
     }
 

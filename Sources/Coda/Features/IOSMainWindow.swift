@@ -893,6 +893,8 @@ public struct IOSMainWindow: View {
             .task {
                 await DownloadManager.shared.start()
                 await account.bootstrap()
+                // 一起听: offer to continue a room left open when the app closed (NetEase only).
+                await ListenTogetherController.shared.checkForRoomToResume()
                 if settings.autoCheckUpdates {
                     IOSUpdater.shared.check(interactive: false)
                 }

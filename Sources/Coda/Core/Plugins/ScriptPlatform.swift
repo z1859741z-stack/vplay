@@ -72,6 +72,11 @@ final class ScriptPlatform: MusicPlatform {
     func has(_ capability: String, _ member: String) -> Bool { registration.has(capability, member) }
 
     func call(_ capability: String, _ member: String, _ arguments: JSONValue..., timeout: TimeInterval? = nil) async throws -> JSONValue {
+        try await call(capability, member, arguments: arguments, timeout: timeout)
+    }
+
+    /// `call` with the arguments as an array.
+    func call(_ capability: String, _ member: String, arguments: [JSONValue], timeout: TimeInterval? = nil) async throws -> JSONValue {
         guard has(capability, member) else { throw MusicProviderError.unsupported }
         if let sessionUpdate { await sessionUpdate.value }
         let value: JSONValue

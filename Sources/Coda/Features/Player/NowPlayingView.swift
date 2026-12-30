@@ -113,6 +113,13 @@ struct NowPlayingView: View {
             .modifier(ScreenAwakeRequest(reason: "lyrics", enabled: lyricsKeepScreenAwake(size: geo.size)))
             #endif
             .environment(\.playlistPanelSelected, playlistTrack != nil)
+            #if os(iOS)
+            // 一起听: friend's avatar and status, only while a NetEase room is open.
+            .overlay(alignment: .top) {
+                ListenTogetherStatusPill()
+                    .padding(.top, UIDevice.current.userInterfaceIdiom == .pad ? 18 : 2)
+            }
+            #endif
             #if os(macOS)
             .overlay(alignment: .top) {
                 DesktopPlayerHandle(close: close)
@@ -133,6 +140,7 @@ struct NowPlayingView: View {
         .modifier(OfflinePlaybackAlert(player: player, onDownloads: { openTrackDestination(.downloaded) },
             enabled: player.showNowPlaying))
         .modifier(MeteredDownloadAlert(enabled: player.showNowPlaying))
+        .listenTogetherSheet(from: .nowPlaying)
         #endif
         #if os(iOS)
         .task(id: currentArtworkURL) {
@@ -1730,6 +1738,7 @@ struct NowPlayingTrackMoreMenu: View {
         #if os(iOS)
         Divider()
         SleepTimerMenu(player: player)
+        listenTogetherItem
         #endif
         Divider()
         if track.album.id != 0 {
@@ -1769,6 +1778,7 @@ struct NowPlayingTrackMoreMenu: View {
         #if os(iOS)
         Divider()
         SleepTimerMenu(player: player)
+        listenTogetherItem
         #endif
 
         Divider()
@@ -1780,6 +1790,18 @@ struct NowPlayingTrackMoreMenu: View {
         Divider()
         TrackDownloadActions(track: track, showsIcons: true)
     }
+
+    #if os(iOS)
+    /// 「一起听」, only while NetEase is the active signed-in platform.
+    @ViewBuilder
+    private var listenTogetherItem: some View {
+        if ListenTogetherController.isAvailable(account: account) {
+            Button { ListenTogetherController.shared.present(from: .nowPlaying) } label: {
+                Label(ListenTogetherController.shared.room != nil ? "一起听中" : "一起听", systemImage: "person.2.fill")
+            }
+        }
+    }
+    #endif
 
     @ViewBuilder
     private var playbackControls: some View {

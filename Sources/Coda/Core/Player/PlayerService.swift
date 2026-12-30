@@ -116,6 +116,8 @@ final class AutoMixTransitionStatus: ObservableObject {
 @MainActor
 final class PlayerService: ObservableObject {
     static let shared = PlayerService()
+    /// 一起听 (ListenTogetherController) while a room is active; nil otherwise.
+    weak var listenTogetherHooks: (any ListenTogetherPlayerHooks)?
 
     // MARK: - Observable state
 
@@ -1039,6 +1041,7 @@ final class PlayerService: ObservableObject {
         localHistory.discontinuity()
         for reporter in platformReporters { reporter.willSeek(position: engine.currentPlaybackTime ?? progress) }
         let target = min(max(0, seconds), duration > 0 ? duration : max(0, seconds))
+        listenTogetherHooks?.playerDidSeek(to: target)
         zzTrace("seek target=\(target) item=\(engine.itemID != nil) state=\(engine.state) progress=\(progress)")
         progress = target
         guard let itemID = engine.itemID else {
@@ -1841,6 +1844,18 @@ final class PlayerService: ObservableObject {
             return
         }
 
+        // 一起听: a song that only played its trial here waits for the room
+        // instead of moving both listeners on.
+        if let hooks = listenTogetherHooks, let track = currentTrack,
+           hooks.playerShouldHoldAtEnd(of: track, wasTrial: isTrial) {
+            progress = duration
+            updateLyricsCursor(at: duration)
+            pause()
+            clearEngine()
+            releaseCurrentPlaybackResources()
+            return
+        }
+
         guard isPlaying else { return }
 
         if repeatMode == .one, !isFMMode {
@@ -2162,6 +2177,15 @@ final class PlayerService: ObservableObject {
             ? PlaybackFailure(platform: PlaybackSourceResolver.platformName(track), official: String(localized: "没有返回播放地址"))
             : PlaybackSourceResolver.noSourceFailure)
         PlaybackDiagnostics.note("unplayable \(track.id) streak=\(consecutiveFailures) playing=\(isPlaying) -> skip: \(failure.lines)")
+        // 一起听: never skip on our own (that would change the song for the
+        // friend too); the session tells both of us and waits for the room.
+        if let hooks = listenTogetherHooks, hooks.playerCannotPlay(track, reason: failure.message(for: track)) {
+            consecutiveFailures = 0
+            clearEngine()
+            releaseCurrentPlaybackResources()
+            isPlaying = false
+            return
+        }
         ToastCenter.shared.show(failure.message(for: track))
         guard isPlaying else {
             clearEngine()
@@ -3337,6 +3361,7 @@ final class PlayerService: ObservableObject {
     }
 
     func resetForMusicAccountChange() {
+        listenTogetherHooks?.playerWillResetForAccountChange()
         suspendForAccountChange()
         qishuiContinuation.reset()
         qishuiFeedDrained = false
@@ -3403,6 +3428,108 @@ final class PlayerService: ObservableObject {
             .appendingPathComponent("Coda", isDirectory: true)
         try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
         return support.appendingPathComponent("player-state.json")
+    }
+}
+
+
+// MARK: - 一起听
+
+/// What 一起听 needs to hear from the player beyond its published state.
+@MainActor
+protocol ListenTogetherPlayerHooks: AnyObject {
+    /// Every seek, the user's or one 一起听 applied itself.
+    func playerDidSeek(to seconds: TimeInterval)
+    /// A song with no playable source here. True: the session handles it and
+    /// the player must not skip ahead on its own.
+    func playerCannotPlay(_ track: Track, reason: String) -> Bool
+    /// The song ended. True: stay on it (paused) instead of advancing.
+    func playerShouldHoldAtEnd(of track: Track, wasTrial: Bool) -> Bool
+    /// The signed-in music account is about to change or sign out.
+    func playerWillResetForAccountChange()
+}
+
+extension PlayerService {
+    /// The room's queue, starting at `start` at `position`, in the room's own
+    /// order (local shuffle is turned off: the room's order already is the
+    /// play order). The current song keeps playing when it stays current.
+    func applyListenTogetherQueue(_ tracks: [Track], startAt start: Track, position: TimeInterval, playing: Bool) {
+        guard let index = tracks.firstIndex(where: { $0.id == start.id }) else { return }
+        tracks.forEach { PlatformCatalogStore.shared.restore($0) }
+        isFMMode = false
+        cancelQishuiFeedLoad()
+        qishuiContinuation.reset()
+        if shuffleEnabled {
+            shuffleEnabled = false
+            shuffledQueue = []
+        }
+        let keepsCurrent = currentTrack?.id == start.id && (engine.hasCurrentItem || trackResolution != nil)
+        queue = tracks
+        source = .none
+        playNextList.removeAll()
+        currentIndex = index
+        if keepsCurrent {
+            if abs(livePlaybackTime - position) > 1 { seek(to: position) }
+            setListenTogetherPlaying(playing)
+        } else {
+            startListenTogether(start, position: position, playing: playing)
+        }
+        persistState()
+    }
+
+    /// A song already in the queue (or the play-next list), at `position`.
+    func jumpListenTogether(to track: Track, position: TimeInterval, playing: Bool) {
+        if let next = playNextList.firstIndex(where: { $0.id == track.id }) {
+            playNextList.removeSubrange(0...next)
+        } else if let index = activeQueue.firstIndex(where: { $0.id == track.id }) {
+            currentIndex = index
+        } else {
+            insertListenTogether(track, position: position, playing: playing)
+            return
+        }
+        startListenTogether(track, position: position, playing: playing)
+    }
+
+    /// A song the queue does not have: right after the current one, then play it.
+    func insertListenTogether(_ track: Track, position: TimeInterval, playing: Bool) {
+        PlatformCatalogStore.shared.restore(track)
+        if queue.isEmpty || currentIndex < 0 {
+            applyListenTogetherQueue([track], startAt: track, position: position, playing: playing)
+            return
+        }
+        isFMMode = false
+        let current = activeQueue.indices.contains(currentIndex) ? activeQueue[currentIndex] : nil
+        let listedAt = current.flatMap { song in queue.firstIndex { $0.id == song.id } }.map { $0 + 1 } ?? queue.endIndex
+        queue.insert(track, at: min(listedAt, queue.endIndex))
+        if shuffleEnabled {
+            shuffledQueue.insert(track, at: min(currentIndex + 1, shuffledQueue.endIndex))
+            currentIndex = min(currentIndex + 1, shuffledQueue.count - 1)
+        } else {
+            currentIndex = queue.firstIndex { $0.id == track.id } ?? currentIndex
+        }
+        startListenTogether(track, position: position, playing: playing)
+    }
+
+    private func startListenTogether(_ track: Track, position: TimeInterval, playing: Bool) {
+        startPlaying(track, resumeAt: max(0, position))
+        // Paused in the room: keep the song and position, resolve on play.
+        if !playing { pause() }
+    }
+
+    /// Play or pause as the room says, without the tap's haptics or logging.
+    func setListenTogetherPlaying(_ playing: Bool) {
+        if !playing {
+            if isPlaying || trackResolution != nil { pause() }
+            return
+        }
+        guard !isPlaying, let track = currentTrack else { return }
+        if !engine.hasCurrentItem {
+            startPlaying(track, resumeAt: progress)
+            return
+        }
+        engine.play()
+        isPlaying = engine.state == .playing || engine.state == .loading
+        if isPlaying { scrobbleStartIfNeeded() }
+        NowPlayingManager.shared.updateElapsed(progress, rate: isPlaying ? 1 : 0)
     }
 }
 

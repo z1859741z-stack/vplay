@@ -1,0 +1,819 @@
+import Combine
+import Foundation
+#if os(iOS)
+import UIKit
+#endif
+
+/// 「一起听」: one NetEase 1v1 Listen Together room at a time, kept in sync
+/// with the player both ways. Only while NetEase is the active, signed-in
+/// platform; anything else ends the session.
+///
+/// Loop: poll the room's state about once a second (there is no push channel
+/// for third-party clients), check the room every 5 s (friend joined / left,
+/// room ended), heartbeat at the interval the server names (5 s otherwise).
+/// Local changes (song, play/pause, seek, queue) are reported unless they are
+/// echoes of what the room just asked for (ListenTogetherSyncEngine decides).
+@MainActor
+final class ListenTogetherController: ObservableObject {
+    static let shared = ListenTogetherController()
+
+    enum Phase: Equatable {
+        case idle
+        /// Creating or joining; the text says which.
+        case starting(String)
+        /// In a room this account was already in when Coda started; continues on the user's word.
+        case resumable
+        /// In a room, nobody else there yet.
+        case waiting
+        case connected
+        case reconnecting
+        /// The last session ended for this reason (shown until the next one).
+        case ended(String)
+    }
+
+    enum SheetOrigin: Equatable { case nowPlaying, library }
+
+    @Published private(set) var phase: Phase = .idle
+    @Published private(set) var room: ListenTogetherRoom?
+    @Published private(set) var me: ListenTogetherUser?
+    @Published private(set) var friend: ListenTogetherUser?
+    @Published private(set) var isCreator = false
+    @Published private(set) var shareURL: URL?
+    /// The friend's song when this side could not play it (VIP, no copyright…).
+    @Published private(set) var unplayableNotice: String?
+    @Published var sheetOrigin: SheetOrigin?
+
+    var isInRoom: Bool { room != nil && phase != .resumable }
+    var isBusy: Bool { if case .starting = phase { true } else { false } }
+
+    private var engine: ListenTogetherSyncEngine?
+    private var selfID: String?
+    private var loop: Task<Void, Never>?
+    private var reportChain: Task<Void, Never>?
+    private var observers: Set<AnyCancellable> = []
+    private var accountObservers: Set<AnyCancellable> = []
+    /// > 0 while the controller itself drives the player.
+    private var applyingRemote = 0
+    private var failures = 0
+    private var firstFailureAt: Date?
+    private var heartbeatInterval: TimeInterval = 5
+    private var lastHeartbeat: Date = .distantPast
+    private var lastStatusCheck: Date = .distantPast
+    private var pollDue: Date = .distantPast
+    private var lastSnapshotRandomMode = false
+    private var lastSongID: String?
+    private var warnedNonNetease = false
+    /// After a trial-only or unplayable song: stay quiet until the room moves.
+    private var holdingForRoom = false
+    private var pendingSeek: Task<Void, Never>?
+    private var restoreChecked = false
+
+    private static let pollInterval: TimeInterval = 1
+    private static let backgroundPollInterval: TimeInterval = 2
+    private static let statusInterval: TimeInterval = 5
+    private static let giveUpAfter: TimeInterval = 10 * 60
+
+    private init() {
+        observeAccount()
+        #if os(iOS)
+        NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
+            .sink { [weak self] _ in self?.didBecomeActive() }
+            .store(in: &accountObservers)
+        #endif
+    }
+
+    // MARK: - Availability
+
+    /// 「一起听」 shows only while NetEase is the active platform, signed in,
+    /// with a plugin that has the capability.
+    static func isAvailable(account: AccountStore) -> Bool {
+        account.provider == .netease && account.isLoggedIn && ListenTogetherClient.isPluginCapable
+    }
+
+    func present(from origin: SheetOrigin) { sheetOrigin = origin }
+
+    // MARK: - Starting
+
+    func createRoom() async {
+        guard !isBusy, room == nil || phase == .resumable else { return }
+        guard let client = ListenTogetherClient.netease() else { return fail(String(localized: "请先登录网易云音乐")) }
+        if phase == .resumable { await leaveQuietly() }
+        phase = .starting(String(localized: "正在创建房间…"))
+        log("创建房间")
+        do {
+            let uid = try await client.me()
+            if let existing = try? await client.status() {
+                // NetEase keeps one room per account: leave the old one first.
+                log("已在房间 \(existing.id)，先结束")
+                try? await client.endRoom(roomID: existing.id)
+            }
+            let created = try await client.createRoom()
+            log("房间已创建 \(created.id) extras=\(created.extras)")
+            begin(created, selfID: uid, creator: true)
+            Haptics.success()
+        } catch {
+            log("创建失败：\(RunLog.describe(error))", level: .error)
+            fail(Self.message(for: error, fallback: String(localized: "创建房间失败")))
+        }
+    }
+
+    /// Joins from pasted text: a full invite link, or a short link to one.
+    func join(text: String) async {
+        guard !isBusy else { return }
+        guard let client = ListenTogetherClient.netease() else { return fail(String(localized: "请先登录网易云音乐")) }
+        phase = .starting(String(localized: "正在加入房间…"))
+        var invite = ListenTogetherInvite.parse(text)
+        if invite == nil {
+            for link in ListenTogetherInvite.shortLinks(in: text) {
+                if let found = await Self.resolve(link) { invite = found; break }
+            }
+        }
+        guard let invite else {
+            phase = room == nil ? .idle : phase
+            return fail(String(localized: "没有识别到一起听邀请链接，请复制好友分享的完整链接"))
+        }
+        log("加入房间 \(invite.roomId) 邀请人 \(invite.inviterId)")
+        do {
+            let uid = try await client.me()
+            if invite.inviterId == uid {
+                phase = .idle
+                return fail(String(localized: "这是你自己创建的房间链接，请发给好友加入"))
+            }
+            if let current = room, current.id != invite.roomId { await leaveQuietly() }
+            let joined = try await client.joinRoom(invite)
+            log("已加入 \(joined.id) 成员 \(joined.users.count) extras=\(joined.extras)")
+            begin(joined, selfID: uid, creator: joined.creatorId == uid)
+            Haptics.success()
+        } catch {
+            log("加入失败：\(RunLog.describe(error))", level: .error)
+            fail(Self.message(for: error, fallback: String(localized: "加入房间失败")))
+        }
+    }
+
+    /// At launch: an account that is still in a room (the app was closed
+    /// mid-session) can continue it. Nothing plays until the user says so.
+    func checkForRoomToResume() async {
+        guard !restoreChecked, room == nil, Self.isAvailable(account: .shared),
+              let client = ListenTogetherClient.netease() else { return }
+        restoreChecked = true
+        guard let existing = try? await client.status(), let uid = try? await client.me() else { return }
+        guard room == nil else { return }
+        log("启动时发现仍在房间 \(existing.id)")
+        room = existing
+        selfID = uid
+        isCreator = existing.creatorId == uid
+        updateMembers(existing, announce: false)
+        shareURL = isCreator ? ListenTogetherInvite.shareURL(roomId: existing.id, inviterId: uid, songId: lastLocalSongID()) : nil
+        phase = .resumable
+    }
+
+    func resume() {
+        guard phase == .resumable, let room, let selfID else { return }
+        log("继续房间 \(room.id)")
+        begin(room, selfID: selfID, creator: isCreator)
+    }
+
+    // MARK: - Ending
+
+    /// The user ends (host) or leaves (guest).
+    func end() async {
+        guard let room else { return }
+        let client = ListenTogetherClient.netease()
+        log("结束房间 \(room.id)（\(isCreator ? "房主" : "成员")）")
+        stop(reason: nil)
+        do { try await client?.endRoom(roomID: room.id) } catch {
+            log("结束请求失败：\(RunLog.describe(error))", level: .warning)
+        }
+        ToastCenter.shared.show(String(localized: "已结束一起听"))
+    }
+
+    private func leaveQuietly() async {
+        guard let room else { return }
+        let client = ListenTogetherClient.netease()
+        stop(reason: nil)
+        try? await client?.endRoom(roomID: room.id)
+    }
+
+    /// Ends the session here. `reason` is shown to the user (nil: they ended it).
+    private func stop(reason: String?) {
+        loop?.cancel(); loop = nil
+        reportChain?.cancel(); reportChain = nil
+        pendingSeek?.cancel(); pendingSeek = nil
+        observers.removeAll()
+        if PlayerService.shared.listenTogetherHooks === self { PlayerService.shared.listenTogetherHooks = nil }
+        engine = nil
+        room = nil
+        friend = nil
+        shareURL = nil
+        unplayableNotice = nil
+        holdingForRoom = false
+        failures = 0
+        firstFailureAt = nil
+        if let reason {
+            phase = .ended(reason)
+            log("会话结束：\(reason)")
+            ToastCenter.shared.show(reason)
+        } else {
+            phase = .idle
+        }
+    }
+
+    // MARK: - Session
+
+    private func begin(_ joined: ListenTogetherRoom, selfID: String, creator: Bool) {
+        loop?.cancel()
+        observers.removeAll()
+        room = joined
+        self.selfID = selfID
+        isCreator = creator
+        engine = ListenTogetherSyncEngine(selfID: selfID, isCreator: creator)
+        failures = 0
+        firstFailureAt = nil
+        holdingForRoom = false
+        unplayableNotice = nil
+        warnedNonNetease = false
+        lastHeartbeat = .distantPast
+        lastStatusCheck = Date()
+        pollDue = .distantPast
+        heartbeatInterval = ListenTogetherClient.heartbeatInterval(in: joined.extras) ?? 5
+        let expiry = joined.extras.filter { $0.key.lowercased().contains("expire") }
+        log("心跳间隔 \(Int(heartbeatInterval))s" + (expiry.isEmpty ? "" : "，过期字段 \(expiry)"))
+        updateMembers(joined, announce: false)
+        shareURL = creator ? ListenTogetherInvite.shareURL(roomId: joined.id, inviterId: selfID, songId: lastLocalSongID()) : nil
+        phase = friend == nil ? .waiting : .connected
+        lastSongID = lastLocalSongID()
+        PlayerService.shared.listenTogetherHooks = self
+        observePlayer()
+        let roomID = joined.id
+        loop = Task { [weak self] in await self?.run(roomID: roomID) }
+    }
+
+    private func run(roomID: String) async {
+        while !Task.isCancelled, room?.id == roomID, phase != .resumable {
+            guard let client = ListenTogetherClient.netease() else {
+                stop(reason: String(localized: "网易云已退出登录，一起听已结束"))
+                return
+            }
+            let now = Date()
+            if now.timeIntervalSince(lastStatusCheck) >= Self.statusInterval {
+                lastStatusCheck = now
+                await refreshStatus(client: client, roomID: roomID)
+                guard !Task.isCancelled, room?.id == roomID else { return }
+            }
+            do {
+                let snapshot = try await client.playback(roomID: roomID)
+                guard !Task.isCancelled, room?.id == roomID else { return }
+                recovered()
+                lastSnapshotRandomMode = snapshot.randomMode
+                await apply(snapshot, client: client)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, room?.id == roomID else { return }
+                if handle(error) { return }
+            }
+            if Date().timeIntervalSince(lastHeartbeat) >= heartbeatInterval {
+                await heartbeat(client: client, roomID: roomID)
+            }
+            await sleepUntilNextPoll()
+        }
+    }
+
+    private func sleepUntilNextPoll() async {
+        var interval = Self.pollInterval
+        #if os(iOS)
+        if UIApplication.shared.applicationState != .active { interval = Self.backgroundPollInterval }
+        #endif
+        if failures > 1 { interval = min(pow(2, Double(failures - 1)), 15) }
+        pollDue = Date().addingTimeInterval(interval)
+        // Short slices, so a local change or returning to the app polls at once.
+        while !Task.isCancelled, Date() < pollDue {
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+    }
+
+    private func pollSoon() { pollDue = .distantPast }
+
+    private func refreshStatus(client: ListenTogetherClient, roomID: String) async {
+        do {
+            guard let current = try await client.status() else {
+                return stop(reason: String(localized: "一起听已结束（房间被关闭或已过期）"))
+            }
+            guard current.id == roomID else {
+                return stop(reason: String(localized: "你已在网易云的另一个一起听房间里，这边的会话已结束"))
+            }
+            if let interval = ListenTogetherClient.heartbeatInterval(in: current.extras), interval != heartbeatInterval {
+                heartbeatInterval = interval
+                log("心跳间隔改为 \(Int(interval))s")
+            }
+            room = current
+            updateMembers(current, announce: true)
+            if phase != .reconnecting { phase = friend == nil ? .waiting : .connected }
+        } catch {
+            if Self.kind(of: error) == .authRequired {
+                stop(reason: String(localized: "网易云登录已失效，一起听已结束"))
+            } else {
+                log("房间状态读取失败：\(RunLog.describe(error))", level: .warning)
+            }
+        }
+    }
+
+    private func updateMembers(_ current: ListenTogetherRoom, announce: Bool) {
+        guard let selfID else { return }
+        if let mine = current.users.first(where: { $0.id == selfID }) {
+            me = mine
+        } else if let profile = AccountStore.shared.profile {
+            me = ListenTogetherUser(id: selfID, nickname: profile.nickname, avatarURL: profile.avatarUrl.flatMap(URL.init(string:)))
+        }
+        let next = current.friend(of: selfID)
+        if announce, next?.id != friend?.id {
+            if let next {
+                log("好友加入 \(next.id)")
+                ToastCenter.shared.show(String(localized: "\(next.nickname) 加入了一起听"))
+                Haptics.success()
+                // The friend sees the room's state; make sure it is ours if we lead.
+                if isCreator { republishLocalState() }
+            } else if let old = friend {
+                log("好友离开 \(old.id)")
+                ToastCenter.shared.show(String(localized: "\(old.nickname) 离开了一起听，房间仍保留，可再次邀请"))
+            }
+        }
+        friend = next
+    }
+
+    // MARK: - Room → player
+
+    private func apply(_ snapshot: ListenTogetherSnapshot, client: ListenTogetherClient) async {
+        guard var engine else { return }
+        let actions = engine.ingest(snapshot, local: localState(), now: Date())
+        self.engine = engine
+        guard !actions.isEmpty else { return }
+        if holdingForRoom, actions.contains(where: Self.movesSong) {
+            holdingForRoom = false
+            unplayableNotice = nil
+        }
+        for action in actions {
+            guard !Task.isCancelled else { return }
+            await perform(action, client: client)
+        }
+    }
+
+    private static func movesSong(_ action: ListenTogetherAction) -> Bool {
+        switch action {
+        case .replaceQueue, .jump, .loadSong: true
+        default: false
+        }
+    }
+
+    private func perform(_ action: ListenTogetherAction, client: ListenTogetherClient) async {
+        let player = PlayerService.shared
+        switch action {
+        case .publishLocalState:
+            log("首次同步：发布本地播放列表与当前歌曲")
+            republishLocalState()
+
+        case .replaceQueue(let ids, let startAt, let positionMs, let play):
+            log("应用对方播放列表 \(ids.count) 首，当前 \(startAt) @\(positionMs / 1000)s \(play ? "播放" : "暂停")")
+            let tracks = await resolveTracks(ids, client: client)
+            guard let start = tracks.first(where: { Self.neteaseID(of: $0) == startAt }) else {
+                return songUnavailableLocally(id: startAt)
+            }
+            driving { player.applyListenTogetherQueue(tracks, startAt: start, position: Double(positionMs) / 1000, playing: play) }
+            engine?.didApplyQueue(Self.effectiveOrder())
+
+        case .jump(let songID, let positionMs, let play):
+            log("切到 \(songID) @\(positionMs / 1000)s")
+            guard let track = localTrack(songID) else {
+                return await perform(.loadSong(songId: songID, positionMs: positionMs, play: play), client: client)
+            }
+            driving { player.jumpListenTogether(to: track, position: Double(positionMs) / 1000, playing: play) }
+            engine?.didApplyQueue(Self.effectiveOrder())
+
+        case .loadSong(let songID, let positionMs, let play):
+            log("加载对方的歌曲 \(songID)")
+            guard let track = await resolveTracks([songID], client: client).first else { return songUnavailableLocally(id: songID) }
+            driving { player.insertListenTogether(track, position: Double(positionMs) / 1000, playing: play) }
+            engine?.didApplyQueue(Self.effectiveOrder())
+
+        case .seek(let positionMs):
+            log("对齐进度 → \(positionMs / 1000)s（本地 \(Int(player.livePlaybackTime))s）")
+            driving { player.seek(to: Double(positionMs) / 1000) }
+
+        case .setPlaying(let playing):
+            log(playing ? "对方继续播放" : "对方暂停")
+            driving { player.setListenTogetherPlaying(playing) }
+        }
+        lastSongID = lastLocalSongID()
+    }
+
+    private func driving(_ body: () -> Void) {
+        applyingRemote += 1
+        Haptics.withoutFeedback(body)
+        applyingRemote -= 1
+    }
+
+    /// Tracks for ids, local copies first, then the rest from NetEase.
+    private func resolveTracks(_ ids: [String], client: ListenTogetherClient) async -> [Track] {
+        var known: [String: Track] = [:]
+        for track in Self.localTracks() { if let id = Self.neteaseID(of: track) { known[id] = track } }
+        let missing = ids.filter { known[$0] == nil }
+        if !missing.isEmpty {
+            do {
+                for track in try await client.tracks(ids: missing) {
+                    if let id = Self.neteaseID(of: track) { known[id] = track }
+                }
+            } catch {
+                log("读取歌曲信息失败：\(RunLog.describe(error))", level: .warning)
+            }
+        }
+        let resolved = ids.compactMap { known[$0] }
+        if resolved.count < ids.count { log("有 \(ids.count - resolved.count) 首歌在这里读不到，已跳过", level: .warning) }
+        return resolved
+    }
+
+    private func songUnavailableLocally(id: String) {
+        log("对方的歌曲 \(id) 在这里读不到", level: .warning)
+        let text = String(localized: "对方正在听的歌在你这里无法获取（可能下架或地区限制），等对方切到下一首后会自动跟上")
+        unplayableNotice = text
+        holdingForRoom = true
+        ToastCenter.shared.show(text)
+    }
+
+    // MARK: - Player → room
+
+    private func observePlayer() {
+        let player = PlayerService.shared
+        player.$currentTrack
+            .map { $0?.id }
+            .removeDuplicates()
+            .dropFirst()
+            .debounce(for: .milliseconds(200), scheduler: RunLoop.main)
+            .sink { [weak self] _ in self?.localSongChanged() }
+            .store(in: &observers)
+        player.$isPlaying
+            .removeDuplicates()
+            .dropFirst()
+            .debounce(for: .milliseconds(400), scheduler: RunLoop.main)
+            .sink { [weak self] playing in self?.localPlayingChanged(playing) }
+            .store(in: &observers)
+        Publishers.CombineLatest3(player.$queue, player.$shuffledQueue, player.$playNextList)
+            .map { _ in () }
+            .dropFirst()
+            .debounce(for: .milliseconds(800), scheduler: RunLoop.main)
+            .sink { [weak self] in self?.localQueueChanged() }
+            .store(in: &observers)
+        player.$isTrial
+            .removeDuplicates()
+            .filter { $0 }
+            .sink { [weak self] _ in self?.localTrialStarted() }
+            .store(in: &observers)
+    }
+
+    private var canReport: Bool { room != nil && engine != nil && applyingRemote == 0 && phase != .resumable }
+
+    private func localSongChanged() {
+        guard canReport else { lastSongID = lastLocalSongID(); return }
+        let former = lastSongID
+        guard let song = currentSongID() else { return }
+        lastSongID = song
+        unplayableNotice = nil
+        holdingForRoom = false
+        let event = ListenTogetherLocalEvent.songChanged(from: former, to: song)
+        guard engine?.shouldReport(event, now: Date()) == true else { return }
+        report(.goTo, songID: song, former: former)
+        if isCreator { shareURL = ListenTogetherInvite.shareURL(roomId: room!.id, inviterId: selfID ?? "", songId: song) }
+    }
+
+    private func localPlayingChanged(_ playing: Bool) {
+        guard canReport, !holdingForRoom, let song = currentSongID() else { return }
+        // A song still resolving reads as playing; only a settled state counts.
+        guard PlayerService.shared.isPlaying == playing else { return }
+        let event: ListenTogetherLocalEvent = playing ? .play(songId: song) : .pause(songId: song)
+        guard engine?.shouldReport(event, now: Date()) == true else { return }
+        report(playing ? .play : .pause, songID: song, former: song)
+    }
+
+    private func localQueueChanged() {
+        guard canReport else { return }
+        let ids = Self.effectiveOrder()
+        guard engine?.shouldReport(.queueChanged(ids: ids), now: Date()) == true else { return }
+        reportQueue()
+    }
+
+    private func localTrialStarted() {
+        guard room != nil, let track = PlayerService.shared.currentTrack else { return }
+        let text = String(localized: "「\(track.name)」在你这里只能试听（需要会员），对方可以完整收听；试听结束后会停在这里，等对方切歌")
+        log("试听片段 \(Self.neteaseID(of: track) ?? "?")", level: .warning)
+        unplayableNotice = text
+        ToastCenter.shared.show(text)
+    }
+
+    private func report(_ kind: ListenTogetherCommand.Kind, songID: String, former: String?) {
+        guard let roomID = room?.id, var engine else { return }
+        let player = PlayerService.shared
+        let seq = engine.nextClientSeq()
+        let playing = player.isPlaying
+        engine.didReport(songId: songID, isPlaying: playing)
+        self.engine = engine
+        let position = Int(max(0, player.livePlaybackTime) * 1000)
+        log("上报 \(kind.rawValue) \(songID) @\(position / 1000)s seq=\(seq)")
+        enqueue { [weak self] client in
+            do {
+                try await client.reportCommand(roomID: roomID, kind: kind, songID: songID, formerSongID: former,
+                                               positionMs: position, isPlaying: playing, clientSeq: seq)
+            } catch {
+                guard let self, self.room?.id == roomID else { return }
+                self.log("上报失败：\(RunLog.describe(error))", level: .warning)
+                self.engine?.forgetReported()
+                _ = self.handle(error)
+            }
+        }
+    }
+
+    private func reportQueue() {
+        guard let roomID = room?.id, let selfID, var engine else { return }
+        let player = PlayerService.shared
+        let display = Self.effectiveOrder(shuffled: false)
+        let random = player.shuffleEnabled ? Self.effectiveOrder(shuffled: true) : display
+        guard !display.isEmpty else { return }
+        let version = engine.nextPlaylistVersion()
+        engine.didReportQueue(lastSnapshotRandomMode ? random : display)
+        self.engine = engine
+        log("上报播放列表 \(display.count) 首 version=\(version)")
+        enqueue { [weak self] client in
+            do {
+                try await client.reportPlaylist(roomID: roomID, userID: selfID, version: version, displayIDs: display, randomIDs: random)
+            } catch {
+                guard let self, self.room?.id == roomID else { return }
+                self.log("播放列表上报失败：\(RunLog.describe(error))", level: .warning)
+                _ = self.handle(error)
+            }
+        }
+    }
+
+    /// The room takes this side's queue and song (first sync as host, or a friend just joined).
+    private func republishLocalState() {
+        guard let song = currentSongID() else {
+            warnNonNeteaseIfNeeded()
+            return
+        }
+        reportQueue()
+        report(.goTo, songID: song, former: song)
+    }
+
+    /// Reports go out one at a time, in order.
+    private func enqueue(_ work: @escaping @MainActor (ListenTogetherClient) async -> Void) {
+        let previous = reportChain
+        reportChain = Task { [weak self] in
+            await previous?.value
+            guard !Task.isCancelled, self?.room != nil, let client = ListenTogetherClient.netease() else { return }
+            await work(client)
+            self?.pollSoon()
+        }
+    }
+
+    private func heartbeat(client: ListenTogetherClient, roomID: String) async {
+        lastHeartbeat = Date()
+        let player = PlayerService.shared
+        guard let song = currentSongID() ?? engine?.remoteClock?.command.targetSongId else { return }
+        do {
+            let extras = try await client.heartbeat(roomID: roomID, songID: song, isPlaying: player.isPlaying,
+                                                    positionMs: Int(max(0, player.livePlaybackTime) * 1000))
+            let named = extras.compactMapValues { $0.string ?? $0.bool.map { $0 ? "true" : "false" } }
+            if let interval = ListenTogetherClient.heartbeatInterval(in: named), interval != heartbeatInterval {
+                heartbeatInterval = interval
+                log("服务器心跳间隔 \(Int(interval))s")
+            }
+        } catch {
+            log("心跳失败：\(RunLog.describe(error))", level: .warning)
+            _ = handle(error)
+        }
+    }
+
+    // MARK: - Failures
+
+    private enum ErrorKind { case authRequired, verify, network, rejected, other }
+
+    private static func kind(of error: Error) -> ErrorKind {
+        if let plugin = error as? PluginError {
+            if plugin.details?["verify"]?.bool == true { return .verify }
+            switch plugin.code {
+            case "auth-required": return .authRequired
+            case "network", "timeout", "not-running": return .network
+            case "rejected": return .rejected
+            default: return .other
+            }
+        }
+        if error is URLError { return .network }
+        return .other
+    }
+
+    /// Counts a failure; true when it ended the session.
+    @discardableResult
+    private func handle(_ error: Error) -> Bool {
+        guard room != nil else { return true }
+        switch Self.kind(of: error) {
+        case .authRequired:
+            stop(reason: String(localized: "网易云登录已失效，一起听已结束"))
+            return true
+        case .verify:
+            stop(reason: (error as? PluginError)?.message ?? String(localized: "网易云要求安全验证，一起听已暂停"))
+            return true
+        case .rejected:
+            // Usually the room is gone: let the status check decide now.
+            lastStatusCheck = .distantPast
+        default:
+            break
+        }
+        failures += 1
+        if firstFailureAt == nil { firstFailureAt = Date() }
+        if failures == 2, phase != .reconnecting {
+            phase = .reconnecting
+            log("连接中断，重连中（\(RunLog.describe(error))）", level: .warning)
+            ToastCenter.shared.show(String(localized: "网络不稳定，一起听正在重新连接…"))
+        }
+        if let first = firstFailureAt, Date().timeIntervalSince(first) > Self.giveUpAfter {
+            stop(reason: String(localized: "长时间连不上网易云，一起听已断开"))
+            return true
+        }
+        return false
+    }
+
+    private func recovered() {
+        if phase == .reconnecting {
+            log("已重新连接")
+            ToastCenter.shared.show(String(localized: "一起听已重新连接"))
+            phase = friend == nil ? .waiting : .connected
+            engine?.needsFullResync = true
+        }
+        failures = 0
+        firstFailureAt = nil
+    }
+
+    private func didBecomeActive() {
+        guard room != nil, engine != nil, phase != .resumable else { return }
+        log("回到前台，重新对齐")
+        engine?.needsFullResync = true
+        lastStatusCheck = .distantPast
+        pollSoon()
+    }
+
+    // MARK: - Account
+
+    private func observeAccount() {
+        let account = AccountStore.shared
+        account.$provider
+            .removeDuplicates()
+            .sink { [weak self] provider in
+                guard let self, self.room != nil, provider != .netease else { return }
+                Task { await self.endForAccount(String(localized: "已切换到其他平台，一起听已结束")) }
+            }
+            .store(in: &accountObservers)
+        account.$profile
+            .map { $0?.userId }
+            .removeDuplicates()
+            .sink { [weak self] userID in
+                guard let self, self.room != nil, let userID, let selfID = self.selfID,
+                      AccountStore.shared.provider == .netease, String(userID) != selfID else { return }
+                self.stop(reason: String(localized: "网易云账号已切换，一起听已结束"))
+            }
+            .store(in: &accountObservers)
+    }
+
+    /// Switching away from NetEase leaves its session in place, so the room can still be ended properly.
+    private func endForAccount(_ reason: String) async {
+        guard let room else { return }
+        let client = ListenTogetherClient.netease()
+        stop(reason: reason)
+        try? await client?.endRoom(roomID: room.id)
+    }
+
+    // MARK: - Local state
+
+    private func localState() -> ListenTogetherLocalState {
+        let player = PlayerService.shared
+        return ListenTogetherLocalState(songId: currentSongID(), isPlaying: player.isPlaying,
+                                        positionMs: Int(max(0, player.livePlaybackTime) * 1000),
+                                        queueIds: Self.effectiveOrder())
+    }
+
+    private func currentSongID() -> String? {
+        guard let track = PlayerService.shared.currentTrack else { return nil }
+        guard let id = Self.neteaseID(of: track) else {
+            warnNonNeteaseIfNeeded()
+            return nil
+        }
+        return id
+    }
+
+    private func lastLocalSongID() -> String? { PlayerService.shared.currentTrack.flatMap(Self.neteaseID(of:)) }
+
+    private func warnNonNeteaseIfNeeded() {
+        guard room != nil, !warnedNonNetease, PlayerService.shared.currentTrack != nil else { return }
+        warnedNonNetease = true
+        ToastCenter.shared.show(String(localized: "当前歌曲不是网易云的歌，好友听不到；换一首网易云歌曲即可继续同步"))
+    }
+
+    private func localTrack(_ id: String) -> Track? { Self.localTracks().first { Self.neteaseID(of: $0) == id } }
+
+    private static func localTracks() -> [Track] {
+        let player = PlayerService.shared
+        return player.playNextList + player.activeQueue + player.queue
+    }
+
+    /// The order songs will play in, NetEase songs only: the queue up to the
+    /// current song, the play-next list, then the rest.
+    static func effectiveOrder(shuffled: Bool? = nil) -> [String] {
+        let player = PlayerService.shared
+        let useShuffled = shuffled ?? player.shuffleEnabled
+        let list = useShuffled && !player.shuffledQueue.isEmpty ? player.shuffledQueue : player.queue
+        var tracks = list
+        if !player.playNextList.isEmpty {
+            let current = player.currentTrack.flatMap { song in list.firstIndex { $0.id == song.id } }
+            let at = current.map { $0 + 1 } ?? tracks.endIndex
+            tracks.insert(contentsOf: player.playNextList, at: min(at, tracks.endIndex))
+        }
+        var seen = Set<String>()
+        return tracks.compactMap(neteaseID(of:)).filter { seen.insert($0).inserted }
+    }
+
+    static func neteaseID(of track: Track) -> String? {
+        guard track.provider == .netease, !track.isCloud else { return nil }
+        let id = PlatformCatalogStore.shared.song(of: track)?.platformHandle ?? String(track.id)
+        return ListenTogetherInvite.isNumericID(id) ? id : nil
+    }
+
+    // MARK: - Helpers
+
+    private func fail(_ message: String) {
+        if case .starting = phase { phase = room == nil ? .idle : (friend == nil ? .waiting : .connected) }
+        ToastCenter.shared.show(message)
+    }
+
+    private func log(_ message: String, level: RunLog.Level = .info) {
+        let text = "一起听 " + message
+        switch level {
+        case .info: RunLog.info(.playback, text)
+        case .warning: RunLog.warning(.playback, text)
+        case .error: RunLog.error(.playback, text)
+        }
+    }
+
+    private static func message(for error: Error, fallback: String) -> String {
+        let text = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        return text.isEmpty ? fallback : text
+    }
+
+    /// Follows a short link to the invite it stands for.
+    private static func resolve(_ link: URL) async -> ListenTogetherInvite? {
+        var request = URLRequest(url: link, timeoutInterval: 10)
+        request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148",
+                         forHTTPHeaderField: "User-Agent")
+        guard let (data, response) = try? await URLSession.shared.data(for: request) else { return nil }
+        if let final = response.url?.absoluteString, let invite = ListenTogetherInvite.parse(final) { return invite }
+        let body = String(decoding: data.prefix(256 * 1024), as: UTF8.self)
+        return ListenTogetherInvite.parse(body)
+    }
+}
+
+// MARK: - Player hooks
+
+extension ListenTogetherController: ListenTogetherPlayerHooks {
+    func playerDidSeek(to seconds: TimeInterval) {
+        guard canReport, let song = currentSongID() else { return }
+        let ms = Int(seconds * 1000)
+        guard engine?.shouldReport(.seek(songId: song, positionMs: ms), now: Date()) == true else { return }
+        // Scrubbing can seek several times; the last one is reported.
+        pendingSeek?.cancel()
+        pendingSeek = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, let self, self.canReport, self.currentSongID() == song else { return }
+            self.report(.progress, songID: song, former: song)
+        }
+    }
+
+    func playerCannotPlay(_ track: Track, reason: String) -> Bool {
+        guard room != nil, phase != .resumable else { return false }
+        log("无法播放 \(Self.neteaseID(of: track) ?? String(track.id))：\(reason)", level: .warning)
+        let text = String(localized: "「\(track.name)」在你这里无法播放（\(reason)）。对方会继续听，等对方切到下一首后自动跟上")
+        unplayableNotice = text
+        holdingForRoom = true
+        ToastCenter.shared.show(text)
+        return true
+    }
+
+    func playerShouldHoldAtEnd(of track: Track, wasTrial: Bool) -> Bool {
+        guard room != nil, phase != .resumable, wasTrial else { return false }
+        log("试听结束，停在 \(Self.neteaseID(of: track) ?? "?") 等待对方切歌")
+        holdingForRoom = true
+        return true
+    }
+
+    func playerWillResetForAccountChange() {
+        guard let room else { return }
+        // End the room while the old session's cookies may still work; stop here at once.
+        let client = ListenTogetherClient.netease()
+        stop(reason: String(localized: "网易云账号已变更，一起听已结束"))
+        Task { try? await client?.endRoom(roomID: room.id) }
+    }
+}
