@@ -15,7 +15,13 @@ import WidgetKit
 @MainActor
 final class WidgetSnapshotPublisher {
     static let shared = WidgetSnapshotPublisher()
-    static let appGroup = "group.wow.caicai.coda"
+
+    /// App Group resolved by the app target (CodaAppGroup, shared with the
+    /// widget extension). Never a hardcoded literal: a re-signed build carries
+    /// the installer's own group.
+    private(set) var appGroup: String?
+    /// Widget folders inside every granted group container, primary first.
+    private var directories: [URL] = []
 
     private struct Snapshot: Encodable {
         struct Item: Encodable {
@@ -47,18 +53,29 @@ final class WidgetSnapshotPublisher {
     private var lastPublished: (elapsed: Double, at: Date, playing: Bool)?
     private var coverFiles: [String: String] = [:]   // url → file name
 
-    private var container: URL? {
-        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: Self.appGroup)?
-            .appendingPathComponent("Widget", isDirectory: true)
+    private var container: URL? { directories.first }
+
+    func configure(appGroup: String?, directories: [URL], diagnostic: String) {
+        self.appGroup = appGroup
+        self.directories = directories
+        CodaWidgetGroupInfo.current = diagnostic
     }
 
     func start() {
         guard cancellables.isEmpty else { return }
         guard container != nil else {
-            RunLog.info(.playback, "小组件：App Group 不可用（签名未带 \(Self.appGroup)），跳过")
+            RunLog.info(.playback, "小组件：没有可用的 App Group（\(CodaWidgetGroupInfo.current)），跳过")
             return
         }
+        RunLog.info(.playback, "小组件：App Group \(appGroup ?? "-")，写入 \(directories.count) 处")
         let player = PlayerService.shared
+        // Launch and every return to the foreground: always re-publish + reload.
+        for name in [UIApplication.didBecomeActiveNotification, UIApplication.willEnterForegroundNotification,
+                     UIApplication.didEnterBackgroundNotification] {
+            NotificationCenter.default.publisher(for: name)
+                .sink { [weak self] _ in self?.schedule(reload: true) }
+                .store(in: &cancellables)
+        }
         player.$currentTrack.map { $0?.id }.removeDuplicates().sink { [weak self] _ in self?.schedule(reload: true) }
             .store(in: &cancellables)
         player.$isPlaying.removeDuplicates().sink { [weak self] _ in self?.schedule(reload: true) }
@@ -70,6 +87,10 @@ final class WidgetSnapshotPublisher {
             .store(in: &cancellables)
         AccountStore.shared.$likedTrackIDs.removeDuplicates().sink { [weak self] _ in self?.schedule(reload: true) }
             .store(in: &cancellables)
+        // Source switches (e.g. into / between 汽水 feeds) change the widget's source line.
+        player.$source.dropFirst().sink { [weak self] _ in self?.schedule(reload: true) }
+            .store(in: &cancellables)
+        schedule(reload: true)
         // Seeks: re-publish when the live position drifts from what the widget assumes.
         drift = Task { [weak self] in
             while !Task.isCancelled {
@@ -78,6 +99,8 @@ final class WidgetSnapshotPublisher {
             }
         }
     }
+
+    func refreshNow() { schedule(reload: true) }
 
     private func checkDrift() {
         let player = PlayerService.shared
@@ -98,7 +121,9 @@ final class WidgetSnapshotPublisher {
 
     private func publish(reload: Bool) async {
         guard let dir = container else { return }
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        for folder in directories {
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
         let player = PlayerService.shared
         let track = player.currentTrack
         var cover: String?
@@ -129,7 +154,24 @@ final class WidgetSnapshotPublisher {
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
         try? data.write(to: dir.appendingPathComponent("nowplaying.json"), options: .atomic)
         lastPublished = (snapshot.elapsed, Date(), snapshot.isPlaying)
-        pruneCovers(keeping: Set([cover].compactMap { $0 } + items.compactMap(\.cover)), in: dir)
+        let keep = Set([cover].compactMap { $0 } + items.compactMap(\.cover))
+        pruneCovers(keeping: keep, in: dir)
+        // Mirror into the other granted groups (same file names) for a widget
+        // whose entitlements resolve to a different group than the app's.
+        for other in directories.dropFirst() {
+            for name in keep {
+                let target = other.appendingPathComponent(name)
+                if !FileManager.default.fileExists(atPath: target.path) {
+                    try? FileManager.default.copyItem(at: dir.appendingPathComponent(name), to: target)
+                }
+            }
+            try? data.write(to: other.appendingPathComponent("nowplaying.json"), options: .atomic)
+            if let names = try? FileManager.default.contentsOfDirectory(atPath: other.path) {
+                for name in names where name.hasSuffix(".jpg") && !keep.contains(name) {
+                    try? FileManager.default.removeItem(at: other.appendingPathComponent(name))
+                }
+            }
+        }
         guard reload else { return }
         // At most one reload a second; a trailing one catches the last change.
         let wait = 1.0 - Date().timeIntervalSince(lastReload)
@@ -192,11 +234,26 @@ final class WidgetSnapshotPublisher {
     }
 }
 
+/// The widget App Group the app resolved, for Settings › 关于.
+public enum CodaWidgetGroupInfo {
+    @MainActor public static var current: String = "未解析"
+}
+
 /// What the widget buttons ask the app to do. Called from the app target's
 /// AppIntents (AudioPlaybackIntent), which iOS runs inside the app process.
 public enum CodaWidgetCommands {
-    @MainActor public static func start() {
+    /// - Parameters:
+    ///   - appGroup: the App Group the app target resolved at runtime (CodaAppGroup).
+    ///   - directories: "<container>/Widget" for every granted group, primary first.
+    ///   - diagnostic: shown in Settings › 关于 (group id, or 无共享组 <bundle id>).
+    @MainActor public static func start(appGroup: String?, directories: [URL], diagnostic: String) {
+        WidgetSnapshotPublisher.shared.configure(appGroup: appGroup, directories: directories, diagnostic: diagnostic)
         WidgetSnapshotPublisher.shared.start()
+    }
+
+    /// Re-publish the snapshot and reload every widget timeline now.
+    @MainActor public static func refresh() {
+        WidgetSnapshotPublisher.shared.refreshNow()
     }
 
     @MainActor public static func perform(_ command: String, index: Int? = nil, trackID: Int? = nil) async {
@@ -226,6 +283,7 @@ public enum CodaWidgetCommands {
         default:
             break
         }
+        WidgetSnapshotPublisher.shared.refreshNow()
     }
 }
 #endif

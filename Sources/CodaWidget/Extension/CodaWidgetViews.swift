@@ -107,6 +107,10 @@ struct CodaEmptyState: View {
             Spacer(minLength: 0)
             Text("Coda").font(.system(size: 16, weight: .bold))
             Text("还没有在播放").font(.system(size: 12, weight: .medium)).opacity(0.8)
+            // Diagnostic: which App Group this widget resolved (compare with the app's 关于 page).
+            Text(CodaWidgetStore.diagnostic)
+                .font(.system(size: 9, weight: .regular)).opacity(0.45)
+                .lineLimit(1).minimumScaleFactor(0.6)
             Button(intent: CodaPlayQishuiIntent()) {
                 Label("播放汽水推荐", systemImage: "play.fill")
                     .font(.system(size: 12, weight: .semibold))
@@ -304,6 +308,10 @@ struct CodaAccessoryView: View {
                     .font(.system(size: 15, weight: .bold)).lineLimit(1)
                 Text(entry.snapshot?.hasTrack == true ? entry.snapshot!.artist : "未在播放")
                     .font(.system(size: 12, weight: .medium)).opacity(0.75).lineLimit(1)
+                if entry.snapshot?.hasTrack != true {
+                    Text(CodaWidgetStore.diagnostic)
+                        .font(.system(size: 9)).opacity(0.5).lineLimit(1).minimumScaleFactor(0.6)
+                }
             }
             Spacer(minLength: 0)
         }

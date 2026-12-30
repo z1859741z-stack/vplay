@@ -17,6 +17,11 @@ struct AboutSections: View {
                     LabeledContent { Text(commit) } label: { Label("提交", systemImage: "arrow.triangle.branch") }
                 }
                 LabeledContent { Text(info.developer) } label: { Label("开发者", systemImage: "person") }
+                #if os(iOS)
+                LabeledContent { Text(CodaWidgetGroupInfo.current) } label: {
+                    Label("小组件共享组", systemImage: "square.grid.2x2")
+                }
+                #endif
             }
             .textSelection(.enabled)
 

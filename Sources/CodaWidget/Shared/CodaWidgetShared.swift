@@ -6,24 +6,42 @@ import Foundation
 // is tapped iOS runs `perform()` inside the app's process (launching it in the
 // background if needed), where `CodaWidgetBridge.handler` is set by the app.
 
-/// App ⇄ widget shared container.
+/// App ⇄ widget shared container. The group is resolved at runtime by
+/// `CodaAppGroup` (never a hardcoded literal), identically in app and widget.
 enum CodaWidgetStore {
-    static let appGroup = "group.wow.caicai.coda"
+    static var appGroup: String? { CodaAppGroup.identifier }
 
+    /// "<resolved group container>/Widget".
     static var directory: URL? {
-        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup)?
-            .appendingPathComponent("Widget", isDirectory: true)
+        CodaAppGroup.containerURL?.appendingPathComponent("Widget", isDirectory: true)
     }
 
+    /// Every granted group's Widget folder, primary first. The app writes the
+    /// snapshot to all of them so a widget whose entitlements differ from the
+    /// app's still finds it.
+    static var allDirectories: [URL] {
+        CodaAppGroup.resolution.accessible.map { $0.container.appendingPathComponent("Widget", isDirectory: true) }
+    }
+
+    /// Shown in the widget's empty state and the app's About page.
+    static var diagnostic: String { CodaAppGroup.diagnostic }
+
+    private static var loadedDirectory: URL?
+
     static func load() -> CodaWidgetSnapshot? {
-        guard let url = directory?.appendingPathComponent("nowplaying.json"),
-              let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(CodaWidgetSnapshot.self, from: data)
+        var best: (CodaWidgetSnapshot, URL)?
+        for dir in allDirectories {
+            guard let data = try? Data(contentsOf: dir.appendingPathComponent("nowplaying.json")),
+                  let snap = try? JSONDecoder().decode(CodaWidgetSnapshot.self, from: data) else { continue }
+            if best == nil || snap.timestamp > best!.0.timestamp { best = (snap, dir) }
+        }
+        loadedDirectory = best?.1
+        return best?.0
     }
 
     static func fileURL(_ name: String?) -> URL? {
         guard let name, !name.isEmpty else { return nil }
-        return directory?.appendingPathComponent(name)
+        return (loadedDirectory ?? directory)?.appendingPathComponent(name)
     }
 }
 

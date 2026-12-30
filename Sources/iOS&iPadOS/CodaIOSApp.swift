@@ -21,8 +21,19 @@ final class DownloadAppDelegate: NSObject, UIApplicationDelegate {
         CodaWidgetBridge.handler = { command, index, trackID in
             await CodaWidgetCommands.perform(command, index: index, trackID: trackID)
         }
-        DispatchQueue.main.async { CodaWidgetCommands.start() }
+        // App Group resolved at runtime ("group." + bundle id, then the embedded
+        // profile's groups, then the legacy id) — identical rules in the widget.
+        let groupDirs = CodaWidgetStore.allDirectories
+        let groupID = CodaWidgetStore.appGroup
+        let diagnostic = CodaWidgetStore.diagnostic
+        DispatchQueue.main.async {
+            CodaWidgetCommands.start(appGroup: groupID, directories: groupDirs, diagnostic: diagnostic)
+        }
         return true
+    }
+
+    func applicationWillEnterForeground(_ application: UIApplication) {
+        CodaWidgetCommands.refresh()
     }
 
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,

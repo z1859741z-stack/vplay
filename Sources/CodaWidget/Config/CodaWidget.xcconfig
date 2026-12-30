@@ -9,6 +9,8 @@ TARGETED_DEVICE_FAMILY = 1,2
 GENERATE_INFOPLIST_FILE = NO
 INFOPLIST_FILE = $(SRCROOT)/../Sources/CodaWidget/Config/Info.plist
 CODE_SIGN_ENTITLEMENTS = $(SRCROOT)/../Sources/CodaWidget/Config/CodaWidget.entitlements
+// Same group as the containing app (the app's bundle id, not the widget's).
+CODA_APP_GROUP = group.$(CODA_BUNDLE_IDENTIFIER)
 CODE_SIGN_STYLE = Automatic
 DEVELOPMENT_TEAM =
 SKIP_INSTALL = YES

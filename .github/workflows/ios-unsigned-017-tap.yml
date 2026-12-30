@@ -45,8 +45,13 @@ jobs:
 
       - name: Regenerate Xcode project (adds the CodaWidget extension)
         run: |
-          command -v xcodegen >/dev/null || brew install xcodegen
-          cd ios && xcodegen generate
+          if ! command -v xcodegen >/dev/null; then
+            curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+            unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xg"
+            XG="$(find "$RUNNER_TEMP/xg" -type f -name xcodegen -perm -u+x | head -1)"
+          else XG=xcodegen; fi
+          "$XG" --version
+          cd ios && "$XG" generate
           grep -c CodaWidget CodaIOS.xcodeproj/project.pbxproj
 
       - uses: actions/upload-artifact@v4
@@ -85,6 +90,15 @@ jobs:
           strip_comments() { plutil -convert xml1 -o "$2" "$1"; }
           strip_comments "Sources/iOS&iPadOS/Config/CodaIOS.entitlements" "$RUNNER_TEMP/app.entitlements"
           strip_comments "Sources/CodaWidget/Config/CodaWidget.entitlements" "$RUNNER_TEMP/widget.entitlements"
+          # $(CODA_APP_GROUP) = "group." + the app's bundle id, for app AND appex
+          # (Xcode would expand it when signing; this ad-hoc path does it here).
+          APP_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist")
+          CODA_APP_GROUP="group.$APP_ID"
+          echo "CODA_APP_GROUP=$CODA_APP_GROUP"
+          for e in "$RUNNER_TEMP/app.entitlements" "$RUNNER_TEMP/widget.entitlements"; do
+            sed -i '' "s|\$(CODA_APP_GROUP)|$CODA_APP_GROUP|g" "$e"
+            if grep -q 'CODA_APP_GROUP' "$e"; then echo "unexpanded CODA_APP_GROUP in $e"; cat "$e"; exit 1; fi
+          done
           find "$APP" \( -name "*.framework" -o -name "*.dylib" \) -prune -print | while read -r f; do codesign --force --sign - --timestamp=none "$f"; done
           codesign --force --sign - --timestamp=none --entitlements "$RUNNER_TEMP/widget.entitlements" "$APPEX"
           codesign --force --sign - --timestamp=none --entitlements "$RUNNER_TEMP/app.entitlements" "$APP"
@@ -92,7 +106,7 @@ jobs:
           echo "--- app entitlements"; codesign -d --entitlements - "$APP" 2>/dev/null
           mkdir -p "$RUNNER_TEMP/payload/Payload" dist
           cp -R "$APP" "$RUNNER_TEMP/payload/Payload/"
-          NAME="Coda-iOS-$VERSION-lib-$SHORT_SHA-unsigned.ipa"
+          NAME="Coda-iOS-$VERSION-dg-$SHORT_SHA-unsigned.ipa"
           (cd "$RUNNER_TEMP/payload" && zip -qry "$GITHUB_WORKSPACE/dist/$NAME" Payload)
           unzip -l "dist/$NAME" | grep "PlugIns/CodaWidget.appex/" | head -20
           ls -la dist; shasum -a 256 dist/*.ipa

@@ -46,6 +46,10 @@ INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = UIInterfaceOrientationLand
 // Entitlements
 // ==========================================
 CODA_ENTITLEMENTS_FILE = $(CODA_IOS_CONFIG_DIR)/CodaIOS.entitlements
+// App Group shared with the CodaWidget extension: derived from the app's own
+// bundle id, never a literal. The app reads it at runtime as
+// "group." + Bundle.main.bundleIdentifier (see Sources/CodaWidget/Shared/CodaAppGroup.swift).
+CODA_APP_GROUP = group.$(PRODUCT_BUNDLE_IDENTIFIER)
 
 // ==========================================
 // Optional capability overlays
