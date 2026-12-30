@@ -106,7 +106,7 @@ jobs:
           echo "--- app entitlements"; codesign -d --entitlements - "$APP" 2>/dev/null
           mkdir -p "$RUNNER_TEMP/payload/Payload" dist
           cp -R "$APP" "$RUNNER_TEMP/payload/Payload/"
-          NAME="Coda-iOS-$VERSION-dg-$SHORT_SHA-unsigned.ipa"
+          NAME="Coda-iOS-$VERSION-np-$SHORT_SHA-unsigned.ipa"
           (cd "$RUNNER_TEMP/payload" && zip -qry "$GITHUB_WORKSPACE/dist/$NAME" Payload)
           unzip -l "dist/$NAME" | grep "PlugIns/CodaWidget.appex/" | head -20
           ls -la dist; shasum -a 256 dist/*.ipa
