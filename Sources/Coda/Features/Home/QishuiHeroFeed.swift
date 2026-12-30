@@ -21,6 +21,7 @@ final class QishuiHeroFeed: ObservableObject {
     private var isLoading = false
     private let continuation = QishuiQueueContinuation()
     static let throttle: TimeInterval = 60
+    static let forcedGap: TimeInterval = 5
     static let coverPixels = 600
 
     var shownTrack: Track? { tracks.indices.contains(index) ? tracks[index] : nil }
@@ -34,14 +35,15 @@ final class QishuiHeroFeed: ObservableObject {
         source.qishuiFeed?.kind == .scene(.defaultRecommendation)
     }
 
-    /// A new batch; throttled unless `force`.
+    /// A new batch; throttled unless `force`. Requests coalesce: one in flight
+    /// is joined, never cancelled and repeated, and forced ones are at least a
+    /// few seconds apart (the hero used to fetch twice within ~3s).
     func refresh(force: Bool) {
         guard MusicProvider.qishui.platform is any PlatformQishuiFeed else { return }
-        if !force, let lastFetch, Date().timeIntervalSince(lastFetch) < Self.throttle { return }
-        if isLoading {
-            guard force else { return }
-            continuation.cancel()
-        }
+        if isLoading { return }
+        if let lastFetch, Date().timeIntervalSince(lastFetch) < (force ? Self.forcedGap : Self.throttle) { return }
+        // While 汽水推荐 itself plays the hero shows its now-playing cover, not a batch.
+        if !force, Self.isHeroSource(PlayerService.shared.source), PlayerService.shared.hasCurrentTrack { return }
         isLoading = true
         lastFetch = Date()
         let state = QishuiFeedState(kind: .scene(.defaultRecommendation), startedAt: Int64(Date().timeIntervalSince1970))
@@ -61,6 +63,7 @@ final class QishuiHeroFeed: ObservableObject {
                     self.tracks = shown
                     self.index = 0
                     self.prefetch(after: 0)
+                    self.warmPlayback()
                 case .failure:
                     // Keep whatever is shown (or the static cover); retry after the throttle.
                     break
@@ -78,9 +81,29 @@ final class QishuiHeroFeed: ObservableObject {
             index = next
             if tints[url] == nil { tints[url] = Self.tint(of: ImageCache.shared.cachedImage(for: url)) }
             prefetch(after: next)
+            warmPlayback()
         } else {
             Task { await load(url) }
         }
+    }
+
+    /// Resolves, in the background, the songs a tap on the hero would start:
+    /// the batch's first song and the one on screen (into the player's
+    /// resolve-ahead cache, which honours each address's expiry). No audio.
+    func warmPlayback() {
+        let player = PlayerService.shared
+        guard !tracks.isEmpty, !(Self.isHeroSource(player.source) && player.hasCurrentTrack) else { return }
+        player.warmResolve(tracks.first, kind: "hero-first", renews: true)
+        let shown = shownTrack
+        player.warmResolve(shown?.id == tracks.first?.id ? nil : shown, kind: "hero-shown")
+    }
+
+    /// The hero's source changed. Starting 汽水推荐 from the hero makes its batch
+    /// the queue and shows the now-playing cover, so no new batch is fetched then;
+    /// any other switch (another mode, leaving 汽水推荐) brings a fresh one.
+    func sourceKindChanged(_ kind: QishuiFeedState.Kind?) {
+        if kind == .scene(.defaultRecommendation) { return }
+        refresh(force: true)
     }
 
     /// Plays the batch from the shown track on; false when there is none to play.
@@ -195,8 +218,8 @@ struct QishuiHeroArtwork: View {
                 nowPlaying = url
             }
         // Every listening-mode switch brings a fresh batch.
-        .onReceive(PlayerService.shared.$source.map { $0.qishuiFeed?.kind }.removeDuplicates().dropFirst()) { _ in
-            feed.refresh(force: true)
+        .onReceive(PlayerService.shared.$source.map { $0.qishuiFeed?.kind }.removeDuplicates().dropFirst()) { kind in
+            feed.sourceKindChanged(kind)
         }
         .task(id: rotates) {
             guard rotates else { return }

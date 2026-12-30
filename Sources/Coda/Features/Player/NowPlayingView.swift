@@ -1414,22 +1414,38 @@ struct NowPlayingView: View {
 struct LyricMainText: View {
     let line: LyricLine
     let isActive: Bool
+    /// Whether this line may run the word-by-word wipe: only the focused line
+    /// does. An active line that may not is lit as a whole line.
+    var animates: Bool = true
     let size: CGFloat
     let weight: Font.Weight
     let verbatim: Bool
     var inactiveOpacity: Double = 0.45
+    /// Hot phone / Low Power Mode: line-level highlight instead of the wipe.
+    @ObservedObject private var budget = RenderBudget.shared
+
+    init(line: LyricLine, isActive: Bool, animates: Bool = true, size: CGFloat, weight: Font.Weight,
+         verbatim: Bool, inactiveOpacity: Double = 0.45) {
+        self.line = line
+        self.isActive = isActive
+        self.animates = animates
+        self.size = size
+        self.weight = weight
+        self.verbatim = verbatim
+        self.inactiveOpacity = inactiveOpacity
+    }
 
     var body: some View {
         let words = line.words ?? []
         let wordTimed = verbatim && !words.isEmpty
-        let karaoke = isActive && wordTimed
+        let karaoke = isActive && wordTimed && animates && !budget.reduced
         // The same static Core Text typesetting owns row geometry in both
         // modes: SwiftUI's Text may wrap elsewhere, so the line would rewrap
         // when it activates. The resting ink also keeps one color; brightening
         // it while it fades out would flash the unsung words.
         LyricText(
             line: line, size: size, weight: weight,
-            color: .white.opacity(isActive && !wordTimed ? 1 : (verbatim ? min(inactiveOpacity, 0.25) : inactiveOpacity)),
+            color: .white.opacity(isActive && !karaoke ? 1 : (verbatim ? min(inactiveOpacity, 0.25) : inactiveOpacity)),
             coreTextLayout: wordTimed
         )
         .opacity(karaoke ? 0 : 1)
@@ -1471,6 +1487,7 @@ private struct ActiveKaraokeLyricText: View {
     @EnvironmentObject private var player: PlayerService
     @ObservedObject private var cursor = PlayerService.shared.lyricsCursor
     @ObservedObject private var windowVisibility = MainWindowVisibility.shared
+    @ObservedObject private var budget = RenderBudget.shared
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.nowPlayingLyricsPresented) private var lyricsPresented
 
@@ -1494,6 +1511,7 @@ private struct ActiveKaraokeLyricText: View {
             line: line, words: words, size: size, weight: weight,
             revision: cursor.seekRevision,
             playing: lyricsPresented && player.isPlaying && windowVisibility.isVisible && allowsAnimation
+                && budget.isActive
         )
         .padding(-8) // Native drawing reserves room for glow and lifted ascenders.
     }

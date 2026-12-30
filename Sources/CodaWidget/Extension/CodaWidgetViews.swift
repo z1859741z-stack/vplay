@@ -106,18 +106,11 @@ struct CodaEmptyState: View {
             Image(systemName: "music.note").font(.system(size: 22, weight: .semibold))
             Spacer(minLength: 0)
             Text("Coda").font(.system(size: 16, weight: .bold))
-            Text("还没有在播放").font(.system(size: 12, weight: .medium)).opacity(0.8)
+            Text("还没有播放过歌曲").font(.system(size: 12, weight: .medium)).opacity(0.8)
             // Diagnostic: which App Group this widget resolved (compare with the app's 关于 page).
             Text(CodaWidgetStore.diagnostic)
                 .font(.system(size: 9, weight: .regular)).opacity(0.45)
                 .lineLimit(1).minimumScaleFactor(0.6)
-            Button(intent: CodaPlayQishuiIntent()) {
-                Label("播放汽水推荐", systemImage: "play.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                    .padding(.horizontal, 10).padding(.vertical, 6)
-                    .background(Capsule().fill(.white.opacity(0.2)))
-            }
-            .buttonStyle(.plain)
         }
         .foregroundStyle(.white)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -251,35 +244,51 @@ struct CodaNowPlayingView: View {
     }
 }
 
-// MARK: - 汽水推荐 (small)
+// MARK: - 汽水 · 上次播放 (small)
 
+/// The current or last played song with one play / pause button that resumes
+/// it (no song of its own choosing); the empty state only before any song.
 struct CodaQishuiView: View {
     let entry: CodaEntry
 
     var body: some View {
-        Button(intent: CodaPlayQishuiIntent()) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .top) {
-                    Text("汽水").font(.system(size: 11, weight: .bold))
-                    Spacer(minLength: 0)
-                    CodaCover(file: entry.snapshot?.cover, radius: 12).frame(width: 60, height: 60)
-                        .shadow(color: .black.opacity(0.2), radius: 6, y: 3)
+        Group {
+            if let s = entry.snapshot, s.hasTrack {
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(alignment: .top) {
+                        CodaCover(file: s.cover, radius: 12).frame(width: 60, height: 60)
+                            .shadow(color: .black.opacity(0.2), radius: 6, y: 3)
+                        Spacer(minLength: 0)
+                        Button(intent: CodaPlayPauseIntent()) {
+                            Image(systemName: s.isPlaying ? "pause.fill" : "play.fill")
+                                .font(.system(size: 18, weight: .bold))
+                                .foregroundStyle(.black)
+                                .frame(width: 40, height: 40)
+                                .background(Circle().fill(.white))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Spacer(minLength: 4)
+                    Text(s.title).font(.system(size: 15, weight: .heavy)).lineLimit(1)
+                    Text(s.artist).font(.system(size: 11, weight: .medium)).opacity(0.9).lineLimit(1)
+                    Text(s.isPlaying ? "正在播放" : "上次播放 · 点按继续")
+                        .font(.system(size: 10, weight: .medium)).opacity(0.75).padding(.top, 6)
                 }
-                Spacer(minLength: 4)
-                Text("汽水推荐").font(.system(size: 18, weight: .heavy)).lineLimit(1)
-                Text("默认推荐 · 一首接一首").font(.system(size: 11, weight: .medium)).opacity(0.9).lineLimit(1)
-                Text("点一下直接开播").font(.system(size: 10, weight: .medium)).opacity(0.75).padding(.top, 6)
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .padding(14)
+            } else {
+                CodaEmptyState()
             }
-            .foregroundStyle(.white)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            .padding(14)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
         .containerBackground(for: .widget) {
-            LinearGradient(colors: [Color(red: 1, green: 0.35, blue: 0.6), Color(red: 0.75, green: 0.3, blue: 0.85),
-                                    Color(red: 0.5, green: 0.27, blue: 0.9)],
-                           startPoint: .top, endPoint: .bottom)
+            if entry.snapshot?.hasTrack == true {
+                CodaCoverBackground(snapshot: entry.snapshot)
+            } else {
+                LinearGradient(colors: [Color(red: 1, green: 0.35, blue: 0.6), Color(red: 0.75, green: 0.3, blue: 0.85),
+                                        Color(red: 0.5, green: 0.27, blue: 0.9)],
+                               startPoint: .top, endPoint: .bottom)
+            }
         }
     }
 }

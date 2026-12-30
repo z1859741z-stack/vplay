@@ -124,6 +124,9 @@ struct AppleMusicLyricsColumn: View {
                             AppleMusicLyricRow(
                                 line: line,
                                 isActive: cursor.activeIndices.contains(index),
+                                // Only the focused line wipes word by word; an
+                                // overlapping active line shows fully lit.
+                                isCurrent: cursor.activeIndex == index,
                                 distance: index - (activeIndex ?? 0),
                                 isBrowsing: isUserScrolling,
                                 isSeekTarget: seekFeedback?.index == index,
@@ -805,6 +808,7 @@ final class LyricBlurGate: ObservableObject {
 private struct AppleMusicLyricRow: View, Equatable {
     let line: LyricLine
     let isActive: Bool
+    let isCurrent: Bool
     let distance: Int
     let isBrowsing: Bool
     let isSeekTarget: Bool
@@ -818,7 +822,7 @@ private struct AppleMusicLyricRow: View, Equatable {
     @ObservedObject private var blurGate = LyricBlurGate.shared
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.line == rhs.line && lhs.isActive == rhs.isActive
+        lhs.line == rhs.line && lhs.isActive == rhs.isActive && lhs.isCurrent == rhs.isCurrent
             && lhs.visualDistance == rhs.visualDistance && lhs.isBrowsing == rhs.isBrowsing
             && lhs.isSeekTarget == rhs.isSeekTarget && lhs.fontSize == rhs.fontSize
             && lhs.viewportHeight == rhs.viewportHeight
@@ -876,6 +880,7 @@ private struct AppleMusicLyricRow: View, Equatable {
             VStack(alignment: .leading, spacing: 0) {
                 LyricMainText(
                     line: background.line(id: line.id, time: line.time), isActive: isActive,
+                    animates: isCurrent,
                     size: fontSize * 0.62, weight: .semibold,
                     verbatim: settings.verbatimLyrics, inactiveOpacity: 1
                 )
@@ -898,7 +903,7 @@ private struct AppleMusicLyricRow: View, Equatable {
                 // Keep the typesetting constant and animate a transform instead
                 // of changing the font size: wrapping stays stable on line changes.
                 LyricMainText(
-                    line: line, isActive: isActive, size: fontSize, weight: .bold,
+                    line: line, isActive: isActive, animates: isCurrent, size: fontSize, weight: .bold,
                     verbatim: settings.verbatimLyrics, inactiveOpacity: 1
                 )
                 if settings.showLyricsTranslation, let translation = line.translation {

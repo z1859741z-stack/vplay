@@ -345,6 +345,9 @@ final class KaraokeLineView: UIView {
         layer.drawsAsynchronously = true
         NotificationCenter.default.addObserver(self, selector: #selector(suspendRendering),
             name: UIApplication.didEnterBackgroundNotification, object: nil)
+        // Screen lock / Control Center resign active first: stop the wipe there.
+        NotificationCenter.default.addObserver(self, selector: #selector(suspendRendering),
+            name: UIApplication.willResignActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(resumeRendering),
             name: UIApplication.didBecomeActiveNotification, object: nil)
     }
@@ -419,7 +422,7 @@ final class KaraokeLineView: UIView {
 
     private func startDisplayLink() {
         guard displayLink == nil, window != nil,
-              UIApplication.shared.applicationState != .background else { return }
+              UIApplication.shared.applicationState == .active else { return }
         linkTarget.view = self
         let link = CADisplayLink(target: linkTarget, selector: #selector(KaraokeLineLinkTarget.step(_:)))
         // The link alone sets the cadence: a second timer check here dropped

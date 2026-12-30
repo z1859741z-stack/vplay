@@ -16,6 +16,8 @@ struct NowPlayingFluidBackground: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject private var visibility = MainWindowVisibility.shared
+    /// Hot phone / Low Power Mode: a static blurred cover. Inactive / locked: paused.
+    @ObservedObject private var budget = RenderBudget.shared
 
     private var allowsAnimation: Bool {
         #if os(iOS)
@@ -33,9 +35,11 @@ struct NowPlayingFluidBackground: View {
 
     var body: some View {
         FluidBackgroundSurface(artwork: artwork, artworkKey: artworkKey, colors: colors,
-            running: playing && !reduceMotion && allowsAnimation && visibility.isVisible,
+            running: playing && !reduceMotion && allowsAnimation && visibility.isVisible && budget.allowsMotion,
             dark: colorScheme == .dark, increasedContrast: contrast == .increased,
-            reduceMotion: reduceMotion)
+            // The reduced-motion path is exactly the static frame: motion at
+            // rest, flow held, one draw per change, no display link.
+            reduceMotion: reduceMotion || budget.reduced)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
             .ignoresSafeArea()
@@ -600,6 +604,9 @@ final class FluidBackgroundNativeView: PlatformView {
         layer.addSublayer(fallback)
         NotificationCenter.default.addObserver(self, selector: #selector(suspendRendering),
             name: UIApplication.didEnterBackgroundNotification, object: nil)
+        // Locking the screen or pulling down Control Center resigns active first.
+        NotificationCenter.default.addObserver(self, selector: #selector(suspendRendering),
+            name: UIApplication.willResignActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(resumeRendering),
             name: UIApplication.didBecomeActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(rotationDidEnd),
@@ -716,7 +723,10 @@ final class FluidBackgroundNativeView: PlatformView {
         if surface?.frame != bounds { surface?.frame = bounds }
         CATransaction.commit()
         guard let surface, bounds.width > 0, bounds.height > 0 else { return }
-        let limit: CGFloat = ProcessInfo.processInfo.isLowPowerModeEnabled ? 640 : 960
+        // The texture is a 320 px cover blurred at radius 14, so the drawable
+        // needs no more than ~720 px on its long side to look identical; every
+        // pixel runs the full shader 30 times a second.
+        let limit: CGFloat = ProcessInfo.processInfo.isLowPowerModeEnabled ? 560 : 720
         let fit = min(1, limit / max(bounds.width, bounds.height))
         let size = CGSize(width: max(1, (bounds.width * fit).rounded()),
                           height: max(1, (bounds.height * fit).rounded()))
@@ -737,7 +747,7 @@ final class FluidBackgroundNativeView: PlatformView {
         #if os(iOS)
         // Also guard native callbacks (layout/artwork completion) while the
         // SwiftUI scene environment is still catching up with UIKit.
-        guard UIApplication.shared.applicationState != .background else {
+        guard UIApplication.shared.applicationState == .active else {
             suspendRendering()
             return
         }
@@ -756,7 +766,9 @@ final class FluidBackgroundNativeView: PlatformView {
         display.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
         #else
         let display = CADisplayLink(target: target, selector: #selector(FluidBackgroundLinkTarget.step(_:)))
-        display.preferredFramesPerSecond = 30
+        // A fixed 30 Hz range: ProMotion never runs this link (or the whole
+        // screen) faster for it.
+        display.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 30, preferred: 30)
         #endif
         display.add(to: .main, forMode: .common)
         link = display
@@ -784,6 +796,12 @@ final class FluidBackgroundNativeView: PlatformView {
         updateLink()
     }
 
+    private var bandFloatScratch = [Float](repeating: 0, count: FluidBackgroundMotion.bandCount)
+    private func bandFloats() -> [Float] {
+        for (i, value) in motion.bands.enumerated() where i < bandFloatScratch.count { bandFloatScratch[i] = Float(value) }
+        return bandFloatScratch
+    }
+
     private func drawFrame() {
         #if os(iOS)
         guard UIApplication.shared.applicationState != .background else { return }
@@ -794,7 +812,7 @@ final class FluidBackgroundNativeView: PlatformView {
         let uniforms = ArtworkFlowRenderer.Uniforms(size: SIMD2(Float(bounds.width), Float(bounds.height)),
             time: Float(motion.time), darkness: dark, blend: Float(blend * blend * (3 - 2 * blend)),
             contrast: increasedContrast ? 1 : 0, energy: Float(motion.energy),
-            bands: motion.bands.map(Float.init), pulse: Float(motion.pulse),
+            bands: bandFloats(), pulse: Float(motion.pulse),
             melodyPulse: Float(motion.melodyPulse), melody: Float(motion.melody), detail: Float(motion.detail))
         let previous = previous
         // CAMetalLayer must be visible before nextDrawable, but no Metal wait

@@ -60,6 +60,8 @@ public final class PerformanceMonitor {
         line += " · \(ProcessInfo.processInfo.activeProcessorCount) 核"
         RunLog.write(thermal.rawValue >= ProcessInfo.ThermalState.serious.rawValue ? .warning : .info,
                      .performance, line)
+        // Starts watching heat / Low Power Mode now, so a hot launch logs its downgrade.
+        _ = RenderBudget.shared
 
         let timer = Timer(timeInterval: Self.sampleInterval, repeats: true) { _ in
             MainActor.assumeIsolated { PerformanceMonitor.shared.tick() }
@@ -245,6 +247,7 @@ public final class PerformanceMonitor {
         parts.append("温度 \(Self.describe(ProcessInfo.processInfo.thermalState))")
         if let battery = Self.batteryDescription(start: window.battery) { parts.append(battery) }
         if ProcessInfo.processInfo.isLowPowerModeEnabled { parts.append("低电量模式") }
+        if RenderBudget.shared.reduced { parts.append("渲染降级中") }
         #if os(macOS)
         parts.append(MainWindowVisibility.shared.isVisible ? "窗口可见" : "窗口不可见")
         #endif

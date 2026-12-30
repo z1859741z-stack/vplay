@@ -23,28 +23,32 @@ final class WidgetSnapshotPublisher {
     /// Widget folders inside every granted group container, primary first.
     private var directories: [URL] = []
 
-    private struct Snapshot: Encodable {
-        struct Item: Encodable {
+    private struct Snapshot: Codable {
+        struct Item: Codable {
             let trackID: Int
             let index: Int
             let title: String
             let artist: String
             let cover: String?
         }
-        let version = 1
-        let trackID: Int?
-        let title: String
-        let artist: String
-        let source: String
-        let cover: String?
-        let tint: [Double]?
-        let elapsed: Double
-        let duration: Double
-        let timestamp: Double
-        let isPlaying: Bool
-        let isLiked: Bool
-        let upNext: [Item]
+        var version = 1
+        var trackID: Int?
+        var title: String
+        var artist: String
+        var source: String
+        var cover: String?
+        var tint: [Double]?
+        var elapsed: Double
+        var duration: Double
+        var timestamp: Double
+        var isPlaying: Bool
+        var isLiked: Bool
+        var upNext: [Item]
     }
+
+    /// The last snapshot written, rewritten as-is (paused, live position) when
+    /// the app leaves or quits so the widgets keep the last song.
+    private var lastSnapshot: Snapshot?
 
     private var cancellables: Set<AnyCancellable> = []
     private var pending: Task<Void, Never>?
@@ -70,12 +74,22 @@ final class WidgetSnapshotPublisher {
         RunLog.info(.playback, "小组件：App Group \(appGroup ?? "-")，写入 \(directories.count) 处")
         let player = PlayerService.shared
         // Launch and every return to the foreground: always re-publish + reload.
-        for name in [UIApplication.didBecomeActiveNotification, UIApplication.willEnterForegroundNotification,
-                     UIApplication.didEnterBackgroundNotification] {
+        for name in [UIApplication.didBecomeActiveNotification, UIApplication.willEnterForegroundNotification] {
             NotificationCenter.default.publisher(for: name)
                 .sink { [weak self] _ in self?.schedule(reload: true) }
                 .store(in: &cancellables)
         }
+        // Leaving / quitting: write at once (a delayed task may never run once
+        // suspended), so the snapshot on disk outlives the process.
+        NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
+            .sink { [weak self] _ in
+                self?.writeImmediately(forcePaused: false)
+                self?.schedule(reload: true)
+            }
+            .store(in: &cancellables)
+        NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)
+            .sink { [weak self] _ in self?.writeImmediately(forcePaused: true) }
+            .store(in: &cancellables)
         player.$currentTrack.map { $0?.id }.removeDuplicates().sink { [weak self] _ in self?.schedule(reload: true) }
             .store(in: &cancellables)
         player.$isPlaying.removeDuplicates().sink { [weak self] _ in self?.schedule(reload: true) }
@@ -126,6 +140,19 @@ final class WidgetSnapshotPublisher {
         }
         let player = PlayerService.shared
         let track = player.currentTrack
+        // No current song (nothing restored, or the queue was cleared): keep the
+        // last one on the widgets, paused, instead of the empty state, which is
+        // only for a player that never played anything.
+        if track == nil, let kept = lastSnapshot ?? readSnapshot(in: dir), kept.trackID != nil {
+            var paused = kept
+            paused.isPlaying = false
+            paused.elapsed = kept.isPlaying ? min(kept.elapsed + max(0, Date().timeIntervalSince1970 - kept.timestamp),
+                                                  max(kept.duration, 0)) : kept.elapsed
+            paused.timestamp = Date().timeIntervalSince1970
+            write(paused)
+            await reloadThrottled(reload)
+            return
+        }
         var cover: String?
         var tint: [Double]?
         if let track, let url = track.album.picUrl?.resizedImageURL(300) {
@@ -153,6 +180,7 @@ final class WidgetSnapshotPublisher {
                                 upNext: items)
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
         try? data.write(to: dir.appendingPathComponent("nowplaying.json"), options: .atomic)
+        lastSnapshot = snapshot
         lastPublished = (snapshot.elapsed, Date(), snapshot.isPlaying)
         let keep = Set([cover].compactMap { $0 } + items.compactMap(\.cover))
         pruneCovers(keeping: keep, in: dir)
@@ -172,6 +200,10 @@ final class WidgetSnapshotPublisher {
                 }
             }
         }
+        await reloadThrottled(reload)
+    }
+
+    private func reloadThrottled(_ reload: Bool) async {
         guard reload else { return }
         // At most one reload a second; a trailing one catches the last change.
         let wait = 1.0 - Date().timeIntervalSince(lastReload)
@@ -179,6 +211,43 @@ final class WidgetSnapshotPublisher {
         guard !Task.isCancelled else { return }
         lastReload = Date()
         #if canImport(WidgetKit)
+        WidgetCenter.shared.reloadAllTimelines()
+        #endif
+    }
+
+    private func readSnapshot(in dir: URL) -> Snapshot? {
+        guard let data = try? Data(contentsOf: dir.appendingPathComponent("nowplaying.json")) else { return nil }
+        return try? JSONDecoder().decode(Snapshot.self, from: data)
+    }
+
+    /// Writes a snapshot JSON to every granted group (cover files are already there).
+    private func write(_ snapshot: Snapshot) {
+        guard let data = try? JSONEncoder().encode(snapshot) else { return }
+        for folder in directories {
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try? data.write(to: folder.appendingPathComponent("nowplaying.json"), options: .atomic)
+        }
+        lastSnapshot = snapshot
+        lastPublished = (snapshot.elapsed, Date(), snapshot.isPlaying)
+    }
+
+    /// Synchronous rewrite of the last snapshot with the live position and play
+    /// state; `forcePaused` on termination, when playback is ending with the process.
+    private func writeImmediately(forcePaused: Bool) {
+        guard let dir = container, var snapshot = lastSnapshot ?? readSnapshot(in: dir) else { return }
+        let player = PlayerService.shared
+        if let track = player.currentTrack, track.id == snapshot.trackID {
+            let elapsed = player.livePlaybackTime
+            if elapsed.isFinite { snapshot.elapsed = max(0, elapsed) }
+            snapshot.isPlaying = forcePaused ? false : player.isPlaying
+            snapshot.isLiked = AccountStore.shared.isLiked(track.id)
+        } else {
+            snapshot.isPlaying = false
+        }
+        snapshot.timestamp = Date().timeIntervalSince1970
+        write(snapshot)
+        #if canImport(WidgetKit)
+        lastReload = Date()
         WidgetCenter.shared.reloadAllTimelines()
         #endif
     }
@@ -259,29 +328,43 @@ public enum CodaWidgetCommands {
     @MainActor public static func perform(_ command: String, index: Int? = nil, trackID: Int? = nil) async {
         let player = PlayerService.shared
         RunLog.info(.playback, "小组件：\(command)")
+        // A button can launch the app cold: iOS runs the intent right after
+        // didFinishLaunching, before 汽水's plugin has registered and its account
+        // is restored. Acting then hit the placeholder platform (「没有可用的音源」 /
+        // 「当前音乐平台暂不支持此功能」), so every command waits for it first.
+        guard player.hasCurrentTrack else {
+            // Nothing was ever played (or the account was switched): nothing to resume.
+            RunLog.info(.playback, "小组件：没有上次播放的歌曲，忽略 \(command)")
+            WidgetSnapshotPublisher.shared.refreshNow()
+            return
+        }
+        let ready = await player.prepareRestoredSession(timeout: 15, label: "小组件 \(command)")
+        guard ready else {
+            ToastCenter.shared.show(String(localized: "汽水音乐还没准备好，请稍后再试"))
+            WidgetSnapshotPublisher.shared.refreshNow()
+            return
+        }
         switch command {
         case "playPause":
-            if player.hasCurrentTrack { player.togglePlayPause() }
-            else { player.playQishuiScene(.defaultRecommendation) }
+            // Resumes the last song where it was (the restored queue stays the queue).
+            player.togglePlayPause()
         case "next": player.next()
         case "previous": player.previous()
         case "like":
             if let track = player.currentTrack {
+                // The account store switches to 汽水's account just after its plugin arrives.
+                for _ in 0..<50 where !AccountStore.shared.isLoggedIn {
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                }
                 await AccountStore.shared.toggleLike(trackID: track.id)
                 NowPlayingManager.shared.refreshLikeState()
             }
-        case "playQishui":
-            // Always 汽水's own 默认推荐 feed for the signed-in account.
-            if QishuiHeroFeed.isHeroSource(player.source), player.hasCurrentTrack {
-                if !player.isPlaying { player.togglePlayPause() }
-            } else {
-                player.playQishuiScene(.defaultRecommendation)
-            }
         case "playQueueItem":
-            guard let index, let trackID else { return }
+            guard let index, let trackID else { break }
             player.jumpToUpcoming(at: index, matching: trackID)
         default:
-            break
+            // Retired commands (e.g. the old 「播放汽水推荐」 button on a stale timeline): resume.
+            if !player.isPlaying { player.togglePlayPause() }
         }
         WidgetSnapshotPublisher.shared.refreshNow()
     }

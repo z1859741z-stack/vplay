@@ -183,6 +183,13 @@ final class PlayerService: ObservableObject {
     }
     private var aheadResolutions: [Int: AheadResolution] = [:]
     private var aheadTasks: [Int: Task<Void, Never>] = [:]
+    /// Songs resolved before anything asks for them (`warmResolve`), by why:
+    /// the 汽水推荐 hero's first / shown song, the restored last song. Kept out
+    /// of `resolveAhead`'s pruning so a play started from them begins ahead.
+    private var warmKinds: [String: Int] = [:]
+    private var warmRenewals: [Int: Int] = [:]
+    /// The restored queue was registered with its (late-loading) platform.
+    private var restoredQueueRegistered = false
     /// The generation whose song has asked ahead at its start / at 70%.
     private var aheadAskedAtStart = -1
     private var aheadAskedLate = -1
@@ -468,6 +475,8 @@ final class PlayerService: ObservableObject {
                 guard let self else { return }
                 let position = self.engine.currentPlaybackTime ?? self.progress
                 for reporter in self.platformReporters { reporter.flush(position: position) }
+                // The widgets' play button resumes from here after the app is gone.
+                self.checkpointPlayback()
             }
         }
         NotificationCenter.default.addObserver(
@@ -531,6 +540,62 @@ final class PlayerService: ObservableObject {
         // Restoring a paused session does not call startPlaying. Its lyrics
         // still need to load before the player is opened for the first time.
         Task { await loadCurrentLyricsIfNeeded() }
+        // Once 汽水's plugin and account are up, resolve the restored last song
+        // so the first play after launch starts from a known address.
+        if currentTrack != nil {
+            Task { [weak self] in
+                guard let self, await self.prepareRestoredSession(timeout: 20) else { return }
+                if !self.isPlaying, let track = self.currentTrack, !self.engine.hasCurrentItem {
+                    self.warmResolve(track, kind: "last", renews: true)
+                }
+            }
+        }
+    }
+
+    // MARK: - Cold start readiness
+
+    /// The provider a song plays through (汽水 for anything unknown in this build).
+    static func provider(of track: Track?) -> MusicProvider {
+        guard let raw = track?.platformSong?.source.rawValue else { return .qishui }
+        return MusicProvider(rawValue: raw) ?? .qishui
+    }
+
+    /// Whether the plugin serving `provider` is registered and its account restored.
+    static func isReady(_ provider: MusicProvider) -> Bool {
+        PlatformRegistry.isServed(provider) && provider.platform.hasSession
+    }
+
+    /// Waits (polling, up to `timeout`) for the plugin and account of the
+    /// current song's platform, then re-registers the restored queue with it:
+    /// `restoreState` runs before plugins load, when the platform is still a
+    /// placeholder that keeps no song references, so a play right after a cold
+    /// launch resolved to 「没有可用的音源」. Returns false on timeout.
+    @discardableResult
+    func prepareRestoredSession(timeout: TimeInterval = 15, label: String? = nil) async -> Bool {
+        let provider = Self.provider(of: currentTrack)
+        if !Self.isReady(provider) {
+            let started = Date()
+            if let label { RunLog.info(.playback, "\(label)：等待 \(provider.name) 插件与账号就绪") }
+            while !Self.isReady(provider) {
+                if Date().timeIntervalSince(started) > timeout {
+                    if let label { RunLog.warning(.playback, "\(label)：\(provider.name) 未就绪（等待 \(Int(timeout))s 超时）") }
+                    return false
+                }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            if let label {
+                RunLog.info(.playback, "\(label)：\(provider.name) 已就绪，用时 \(Int(Date().timeIntervalSince(started) * 1000))ms")
+            }
+        }
+        if !restoredQueueRegistered {
+            restoredQueueRegistered = true
+            await PlatformCatalogStore.shared.prepareCatalog()
+            var seen = Set<Int>()
+            for track in [currentTrack].compactMap({ $0 }) + playNextList + queue where seen.insert(track.id).inserted {
+                PlatformCatalogStore.shared.restore(track)
+            }
+        }
+        return true
     }
 
     /// Set while the user drags the seek bar so the time observer doesn't fight the thumb.
@@ -659,11 +724,12 @@ final class PlayerService: ObservableObject {
         let count = source.qishuiFeed != nil ? 2 : 1
         let upcoming = Array(nextCandidates().map(\.track).prefix(count))
         let wanted = Set(upcoming.map(\.id))
-        for (id, task) in aheadTasks where !wanted.contains(id) {
+        let warm = Set(warmKinds.values)
+        for (id, task) in aheadTasks where !wanted.contains(id) && !warm.contains(id) {
             task.cancel()
             aheadTasks[id] = nil
         }
-        for id in aheadResolutions.keys where !wanted.contains(id) { aheadResolutions[id] = nil }
+        for id in aheadResolutions.keys where !wanted.contains(id) && !warm.contains(id) { aheadResolutions[id] = nil }
         let goal = QualityRace.Goal.current
         for track in upcoming {
             guard aheadTasks[track.id] == nil, !DownloadManager.shared.isDownloaded(trackID: track.id) else { continue }
@@ -683,8 +749,76 @@ final class PlayerService: ObservableObject {
         }
     }
 
+    /// Resolves a song the user is likely to start next before anything asks
+    /// for it — the 汽水推荐 hero's first or shown song, the restored last song
+    /// on launch — into the same ahead cache, so tapping play starts with
+    /// `ahead=true`. Never starts audio. One song per `kind`; a new one replaces
+    /// it. An unused answer for `renews` kinds is resolved again when it
+    /// expires, at most three times, only while the app is in front.
+    func warmResolve(_ track: Track?, kind: String, renews: Bool = false) {
+        let old = warmKinds[kind]
+        if let old, old != track?.id {
+            warmKinds[kind] = nil
+            dropWarm(old)
+        }
+        guard let track else { return }
+        guard networkState.connected || !networkState.isKnown, !usesOfflineQueue,
+              !DownloadManager.shared.isDownloaded(trackID: track.id) else { return }
+        // Already loaded in the engine: nothing to win.
+        if currentTrack?.id == track.id, engine.hasCurrentItem { return }
+        if old != track.id { warmRenewals[track.id] = 0 }
+        warmKinds[kind] = track.id
+        let id = track.id
+        let goal = QualityRace.Goal.current
+        if aheadTasks[id] != nil { return }
+        if let held = aheadResolutions[id], held.goal == goal, held.expires > Date() { return }
+        aheadResolutions[id] = nil
+        aheadTasks[id] = Task { [weak self] in
+            let started = Date()
+            let resolution = await PlaybackSourceResolver.resolve(track)
+            guard !Task.isCancelled, let self else { return }
+            self.aheadTasks[id] = nil
+            guard let url = resolution.url, !resolution.isTrial else { return }
+            let expires = Self.aheadExpiry(of: url)
+            self.aheadResolutions[id] = AheadResolution(resolution: resolution, goal: goal, expires: expires)
+            PlaybackDiagnostics.note("ahead \(id) warm(\(kind)) resolved in \(Int(Date().timeIntervalSince(started) * 1000))ms "
+                + "valid \(Int(expires.timeIntervalSinceNow))s")
+            if renews { self.scheduleWarmRenewal(track, kind: kind, at: expires) }
+        }
+    }
+
+    private func scheduleWarmRenewal(_ track: Track, kind: String, at expires: Date) {
+        let id = track.id
+        Task { [weak self] in
+            let wait = max(1, expires.timeIntervalSinceNow + 1)
+            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            guard let self, self.warmKinds[kind] == id, self.aheadTasks[id] == nil,
+                  let held = self.aheadResolutions[id], held.expires <= Date() else { return }
+            #if os(iOS)
+            guard UIApplication.shared.applicationState == .active else { return }
+            #endif
+            let count = self.warmRenewals[id, default: 0]
+            guard count < 3, !(self.currentTrack?.id == id && self.engine.hasCurrentItem) else { return }
+            self.warmRenewals[id] = count + 1
+            self.aheadResolutions[id] = nil
+            self.warmResolve(track, kind: kind, renews: true)
+        }
+    }
+
+    /// Forgets a warm song nobody else wants: not another kind, not up next.
+    private func dropWarm(_ id: Int) {
+        guard !warmKinds.values.contains(id) else { return }
+        warmRenewals[id] = nil
+        let upcoming = Set(nextCandidates().map(\.track).prefix(2).map(\.id))
+        guard !upcoming.contains(id) else { return }
+        aheadTasks.removeValue(forKey: id)?.cancel()
+        aheadResolutions[id] = nil
+    }
+
     /// A held answer for the song, once: still valid, for the same goal.
     private func takeAheadResolution(for track: Track) -> PlaybackSourceResolver.Resolution? {
+        for (kind, id) in warmKinds where id == track.id { warmKinds[kind] = nil }
+        warmRenewals[track.id] = nil
         guard let held = aheadResolutions.removeValue(forKey: track.id) else { return nil }
         guard held.goal == QualityRace.Goal.current, held.expires > Date(), let url = held.resolution.url else {
             PlaybackDiagnostics.note("ahead \(track.id) dropped (expired or quality changed)")
@@ -1765,7 +1899,7 @@ final class PlayerService: ObservableObject {
         AudioSpectrum.shared.beginPreparing()
         resolveGeneration += 1
         let generation = resolveGeneration
-        startLatencyMark = (generation, Date(), aheadResolutions[track.id] != nil)
+        startLatencyMark = (generation, Date(), aheadResolutions[track.id] != nil || aheadTasks[track.id] != nil)
         loadingGraceTask?.cancel()
         loadingGraceElapsed = false
         loadingGraceTask = Task { [weak self] in

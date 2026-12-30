@@ -22,16 +22,21 @@ struct CodaProvider: TimelineProvider {
     func placeholder(in context: Context) -> CodaEntry { CodaEntry(date: Date(), snapshot: .preview) }
 
     func getSnapshot(in context: Context, completion: @escaping (CodaEntry) -> Void) {
-        completion(CodaEntry(date: Date(), snapshot: CodaWidgetStore.load() ?? (context.isPreview ? .preview : nil)))
+        let now = Date()
+        completion(CodaEntry(date: now, snapshot: CodaWidgetStore.load()?.displayed(at: now) ?? (context.isPreview ? .preview : nil)))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<CodaEntry>) -> Void) {
         let now = Date()
-        let snapshot = CodaWidgetStore.load()
+        // Persisted across app termination: the last song stays (paused) when nothing plays.
+        let snapshot = CodaWidgetStore.load()?.displayed(at: now)
         let entry = CodaEntry(date: now, snapshot: snapshot)
-        // Progress animates on its own (timerInterval); look again when the song should end.
+        // Progress animates on its own (timerInterval). If the app is gone at the
+        // song's end, a later entry shows it paused there.
         if let snapshot, snapshot.isPlaying, snapshot.duration > 0, snapshot.endDate > now {
-            completion(Timeline(entries: [entry], policy: .after(snapshot.endDate.addingTimeInterval(2))))
+            let stale = snapshot.endDate.addingTimeInterval(21)
+            completion(Timeline(entries: [entry, CodaEntry(date: stale, snapshot: snapshot.displayed(at: stale))],
+                                policy: .after(snapshot.endDate.addingTimeInterval(2))))
         } else {
             completion(Timeline(entries: [entry], policy: .never))
         }
@@ -68,8 +73,8 @@ struct CodaQishuiWidget: Widget {
         StaticConfiguration(kind: "CodaQishui", provider: CodaProvider()) { entry in
             CodaQishuiView(entry: entry)
         }
-        .configurationDisplayName("汽水推荐")
-        .description("点一下直接开播汽水的默认推荐。")
+        .configurationDisplayName("汽水 · 上次播放")
+        .description("正在播放或上次播放的歌曲，一键继续。")
         .supportedFamilies([.systemSmall])
         .contentMarginsDisabled()
     }

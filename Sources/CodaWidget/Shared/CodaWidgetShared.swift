@@ -74,6 +74,17 @@ struct CodaWidgetSnapshot: Codable, Hashable {
     var startDate: Date { Date(timeIntervalSince1970: timestamp - elapsed) }
     var endDate: Date { startDate.addingTimeInterval(max(duration, 1)) }
 
+    /// As the widget should show it at `date`: a snapshot still marked playing
+    /// well past its song's end means the app is gone (killed while playing),
+    /// so it reads as paused at the end instead of a progress bar that never stops.
+    func displayed(at date: Date) -> CodaWidgetSnapshot {
+        guard isPlaying, duration > 0, date > endDate.addingTimeInterval(20) else { return self }
+        var copy = self
+        copy.isPlaying = false
+        copy.elapsed = duration
+        return copy
+    }
+
     func elapsed(at date: Date) -> Double {
         guard isPlaying else { return elapsed }
         return min(max(0, elapsed + date.timeIntervalSince1970 - timestamp), max(duration, 0))
@@ -134,16 +145,6 @@ struct CodaLikeTrackIntent: AudioPlaybackIntent {
     static let isDiscoverable = false
     func perform() async throws -> some IntentResult {
         await CodaWidgetBridge.run("like")
-        return .result()
-    }
-}
-
-@available(iOS 17.0, *)
-struct CodaPlayQishuiIntent: AudioPlaybackIntent {
-    static let title: LocalizedStringResource = "播放汽水推荐"
-    static let isDiscoverable = false
-    func perform() async throws -> some IntentResult {
-        await CodaWidgetBridge.run("playQishui")
         return .result()
     }
 }
