@@ -1601,7 +1601,7 @@ private struct ScreenAwake: ViewModifier {
     }
 
     private func apply(_ awake: Bool) {
-        UIApplication.shared.isIdleTimerDisabled = awake
+        ScreenAwakeRequests.set("nowPlayingSetting", awake)
     }
 }
 

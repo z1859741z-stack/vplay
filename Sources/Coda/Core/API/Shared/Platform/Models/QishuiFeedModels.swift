@@ -82,6 +82,9 @@ final class QishuiQueueContinuation {
     private var task: Task<Void, Never>?
     private var history: [QishuiPlayedMedia] = []
 
+    /// A page request (or its one retry) is in flight.
+    var isBusy: Bool { task != nil }
+
     func cancel() {
         task?.cancel()
         task = nil

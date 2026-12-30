@@ -156,6 +156,8 @@ final class PlayerService: ObservableObject {
     @Published private(set) var source: PlaySource = .none
     private let qishuiContinuation = QishuiQueueContinuation()
     private var qishuiFeedDrained = false
+    /// The background next-page request started while ≤3 songs were left.
+    private var qishuiFeedPrefetchID: UUID?
     @Published private var isLoadingQishuiFeed = false
     @Published private(set) var pendingQishuiScene: QishuiListeningScene?
     @Published private var fmLoadID: UUID?
@@ -787,6 +789,7 @@ final class PlayerService: ObservableObject {
     }
 
     func togglePlayPause() {
+        Haptics.light()
         RunLog.info(.playback, isPlaying ? "点击暂停" : "点击播放 \(currentTrack.map(PlaybackDiagnostics.name) ?? "（无歌曲）")")
         if isLoadingQishuiFeed || fmLoadID != nil {
             pause()
@@ -833,11 +836,13 @@ final class PlayerService: ObservableObject {
     }
 
     func next() {
+        Haptics.selectionChanged()
         RunLog.info(.playback, "下一首（当前 \(currentTrack?.id ?? 0)）")
         advanceToNext(userInitiated: true)
     }
 
     func previous() {
+        Haptics.selectionChanged()
         RunLog.info(.playback, "上一首（当前 \(currentTrack?.id ?? 0)）")
         guard let idx = PlaybackAdvancePlan.previousIndex(
             queueCount: activeQueue.count, currentIndex: currentIndex,
@@ -1602,7 +1607,64 @@ final class PlayerService: ObservableObject {
         }
     }
 
+    /// After a song starts: when the 汽水 feed has more and ≤3 songs are left
+    /// in the queue, ask the same feed (same scene/radio, same state) for its
+    /// next page now instead of waiting for the queue to run dry. One request
+    /// at a time (the continuation's own task), its one retry included; no
+    /// other source is ever mixed in, and songs already queued are dropped.
+    private func scheduleQishuiFeedPrefetch() {
+        Task { @MainActor [weak self] in self?.prefetchQishuiFeedIfNeeded() }
+    }
+
+    private func prefetchQishuiFeedIfNeeded() {
+        guard let state = source.qishuiFeed, state.hasMore, !isFMMode, !usesOfflineQueue,
+              pendingQishuiScene == nil, !isLoadingQishuiFeed, !qishuiContinuation.isBusy,
+              currentTrack != nil, currentIndex >= 0 else { return }
+        let remaining = activeQueue.count - currentIndex - 1
+        guard remaining <= 3 else { return }
+        let id = UUID()
+        qishuiFeedPrefetchID = id
+        RunLog.info(.playback, "汽水推荐流：队列剩 \(max(0, remaining)) 首，预取下一页")
+        qishuiContinuation.record(currentTrack, position: progress)
+        let excluded = PlaybackAdvancePlan.qishuiExclusions(
+            queue: queue, playNext: playNextList, current: currentTrack)
+        qishuiContinuation.load(state, excluding: excluded) { [weak self] result in
+            guard let self, self.qishuiFeedPrefetchID == id else { return }
+            self.qishuiFeedPrefetchID = nil
+            // Only if the queue still plays this very feed page.
+            guard self.source.qishuiFeed == state else { return }
+            switch result {
+            case .success(let batch):
+                self.source = self.source.withQishuiFeed(batch.state)
+                let tracks = self.newQishuiTracks(batch.tracks)
+                RunLog.info(.playback, "汽水推荐流：预取到 \(batch.tracks.count) 首，去重后加入 \(tracks.count) 首")
+                if !tracks.isEmpty {
+                    self.queue.append(contentsOf: tracks)
+                    if self.shuffleEnabled { self.shuffledQueue.append(contentsOf: tracks) }
+                }
+                self.persistState()
+                // A page of nothing but duplicates: try the following page.
+                if tracks.isEmpty { self.scheduleQishuiFeedPrefetch() }
+            case .failure(let error):
+                // Quiet: the end of the queue still asks again the usual way.
+                RunLog.warning(.playback, "汽水推荐流预取失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// Drops songs already in the queue, the play-next list, or playing now,
+    /// and duplicates within the batch.
+    private func newQishuiTracks(_ tracks: [Track]) -> [Track] {
+        var seen = Set(queue.map(\.id))
+        seen.formUnion(playNextList.map(\.id))
+        if let currentTrack { seen.insert(currentTrack.id) }
+        return tracks.filter { seen.insert($0.id).inserted }
+    }
+
     private func loadMoreQishui(_ state: QishuiFeedState, userInitiated: Bool) {
+        // A next-page prefetch still in flight gives way to this request.
+        qishuiContinuation.cancel()
+        qishuiFeedPrefetchID = nil
         pause()
         qishuiFeedDrained = true
         isLoadingQishuiFeed = true
@@ -1616,7 +1678,7 @@ final class PlayerService: ObservableObject {
             switch result {
             case .success(let batch):
                 self.source = self.source.withQishuiFeed(batch.state)
-                let tracks = batch.tracks
+                let tracks = self.newQishuiTracks(batch.tracks)
                 if !tracks.isEmpty {
                     self.queue.append(contentsOf: tracks)
                     if self.shuffleEnabled { self.shuffledQueue.append(contentsOf: tracks) }
@@ -1667,6 +1729,7 @@ final class PlayerService: ObservableObject {
         fmLoadID = nil
         cancelQishuiFeedLoad()
         qishuiFeedDrained = false
+        scheduleQishuiFeedPrefetch()
         PlatformCatalogStore.shared.restore(track)
         offlineScan?.cancel()
         offlineScan = nil

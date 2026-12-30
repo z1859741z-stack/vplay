@@ -96,9 +96,12 @@ struct IOSInlinePlaybackQueueView: View {
                     Text(track.name)
                         .font(Theme.Typography.body.weight(.medium))
                         .foregroundStyle(.white.opacity(0.95))
-                    Text(track.artistNames)
-                        .font(Theme.Typography.secondary)
-                        .foregroundStyle(.white.opacity(0.55))
+                    HStack(spacing: 4) {
+                        LikedSongMark(trackID: track.id)
+                        Text(track.artistNames)
+                            .font(Theme.Typography.secondary)
+                            .foregroundStyle(.white.opacity(0.55))
+                    }
                 }
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)

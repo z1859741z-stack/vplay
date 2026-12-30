@@ -107,6 +107,7 @@ struct LikedSongsView: View {
             }
         }
         .environment(\.trackVersions, provider == nil && shown.count > 1 ? Self.platforms(tracks) : [:])
+        .environment(\.hidesLikedSongMark, true)
         .loadingCrossfade(isLoading)
         .phoneCoverFlow(title: String(localized: "我喜欢的音乐"), tracks: queue, isLoading: isLoading, cover: nil,
                         source: single.map { .playlist($0.summary.id) } ?? .none,

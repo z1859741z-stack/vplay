@@ -331,6 +331,7 @@ final class AccountStore: ObservableObject {
     }
 
     func toggleLike(trackID: Int) async {
+        Haptics.light()
         let owner = provider(for: trackID)
         guard owner == provider else { await AggregateMode.shared.toggleLike(trackID: trackID, on: owner); return }
         guard provider.supportsFavoriteChanges else { return }
@@ -358,11 +359,15 @@ final class AccountStore: ObservableObject {
         let scope = offlineScope
         // Optimistic update
         if like { likedTrackIDs.insert(trackID) } else { likedTrackIDs.remove(trackID) }
+        // Lock screen / Control Center heart follows the tap at once, not
+        // only after the platform answers.
+        NowPlayingManager.shared.refreshLikeState()
         do {
             try await MusicLibrary.likeTrack(id: trackID, like: like)
         } catch {
             guard session == sessionRevision, scope == offlineScope else { return }
             if like { likedTrackIDs.remove(trackID) } else { likedTrackIDs.insert(trackID) }
+            NowPlayingManager.shared.refreshLikeState()
             RunLog.error(.library, "\(like ? "收藏" : "取消收藏") 歌曲 \(trackID) 失败：\(RunLog.describe(error))")
             ToastCenter.shared.show(error.localizedDescription)
         }

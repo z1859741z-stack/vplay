@@ -108,6 +108,10 @@ struct NowPlayingView: View {
             // Pin to the screen width so an intrinsically-wide child can never
             // stretch the ZStack and push the corner overlays off-screen.
             .frame(width: geo.size.width)
+            #if os(iOS)
+            // Lyrics on screen and playing: no auto-lock until they leave.
+            .modifier(ScreenAwakeRequest(reason: "lyrics", enabled: lyricsKeepScreenAwake(size: geo.size)))
+            #endif
             .environment(\.playlistPanelSelected, playlistTrack != nil)
             #if os(macOS)
             .overlay(alignment: .top) {
@@ -156,6 +160,17 @@ struct NowPlayingView: View {
         }
         #endif
     }
+
+    #if os(iOS)
+    /// The lyrics are what the page shows (not the queue, comments or a
+    /// playlist; on iPhone portrait not the big artwork) and music is playing.
+    private func lyricsKeepScreenAwake(size: CGSize) -> Bool {
+        player.showNowPlaying && player.isPlaying
+            && iPadPanel == .lyrics && playlistTrack == nil
+            && player.lyrics?.isEmpty == false
+            && (!usesPortraitLayout(size: size) || showsSingleColumnLyrics)
+    }
+    #endif
 
     private var hasLyricsColumn: Bool {
         if let lyrics = player.lyrics, !lyrics.isEmpty { return true }
@@ -1292,8 +1307,8 @@ struct NowPlayingView: View {
             cardWidth: size,
             canGoPrevious: canGoPrevious,
             onOpen: opensAlbum ? { if let id = album?.id { openTrackDestination(.album(id)) } } : nil,
-            onPrevious: { player.previous() },
-            onNext: { player.next() }
+            onPrevious: { Haptics.withoutFeedback { player.previous() } },
+            onNext: { Haptics.withoutFeedback { player.next() } }
         ) {
             artworkSurface(size: size, cornerRadius: cornerRadius)
         }

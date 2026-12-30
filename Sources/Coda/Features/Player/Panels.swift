@@ -261,10 +261,13 @@ private struct QueueRow: View {
                             .font(Theme.Typography.caption.weight(.medium))
                             .foregroundStyle(isCurrent ? Theme.accent : .primary)
                             .lineLimit(1)
-                        Text(track.artistNames)
-                            .font(Theme.Typography.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                        HStack(spacing: 4) {
+                            LikedSongMark(trackID: track.id, size: 8)
+                            Text(track.artistNames)
+                                .font(Theme.Typography.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
                     }
                     Spacer(minLength: 0)
                 }

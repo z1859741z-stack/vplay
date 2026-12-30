@@ -69,6 +69,34 @@ extension EnvironmentValues {
     }
 }
 
+private struct HidesLikedSongMarkKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+    /// Lists made only of liked songs (喜欢的音乐) leave out the small heart.
+    var hidesLikedSongMark: Bool {
+        get { self[HidesLikedSongMarkKey.self] }
+        set { self[HidesLikedSongMarkKey.self] = newValue }
+    }
+}
+
+/// The small filled heart before a liked song's artist line (upstream #105),
+/// read from the liked-songs set and redrawn the moment it changes.
+struct LikedSongMark: View {
+    let trackID: Int
+    var size: CGFloat = 9
+    @ObservedObject private var account = AccountStore.shared
+    @ObservedObject private var aggregate = AggregateMode.shared
+    @Environment(\.hidesLikedSongMark) private var hidden
+
+    var body: some View {
+        if !hidden, account.isLiked(trackID) {
+            Image(systemName: "heart.fill")
+                .font(.system(size: size, weight: .semibold))
+                .foregroundStyle(Theme.accent)
+                .accessibilityLabel("已收藏")
+        }
+    }
+}
+
 private struct ShowsTrackPlatformMarksKey: EnvironmentKey {
     static let defaultValue = true
 }
@@ -203,6 +231,8 @@ struct TrackRow: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                 HStack(spacing: Theme.Spacing.tight + 2) {
+                    // Where the trailing heart is not shown, mark liked songs inline.
+                    if !(showsTrailingActions && showsLikeButton) { LikedSongMark(trackID: track.id) }
                     if showsPlatformMarks { PlatformMarkRow(providers: versions.map(\.provider), size: 14) }
                     if showsAlbumSubtitle, !track.album.name.isEmpty {
                         Text("\(track.artistNames)\(!isCompact && style == .likedMusic ? " · " : " - ")\(track.album.name)")

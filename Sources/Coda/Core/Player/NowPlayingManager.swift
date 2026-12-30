@@ -33,27 +33,27 @@ final class NowPlayingManager {
         center.playCommand.addTarget { [weak player] _ in
             PlaybackDiagnostics.note("remote play playing=\(player?.isPlaying == true)")
             guard let player, player.hasCurrentTrack else { return .noActionableNowPlayingItem }
-            if !player.isPlaying { player.togglePlayPause() }
+            if !player.isPlaying { Haptics.withoutFeedback { player.togglePlayPause() } }
             return .success
         }
         center.pauseCommand.addTarget { [weak player] _ in
             PlaybackDiagnostics.note("remote pause playing=\(player?.isPlaying == true)")
             guard let player, player.hasCurrentTrack else { return .noActionableNowPlayingItem }
-            if player.isPlaying { player.togglePlayPause() }
+            if player.isPlaying { Haptics.withoutFeedback { player.togglePlayPause() } }
             return .success
         }
         center.togglePlayPauseCommand.addTarget { [weak player] _ in
             PlaybackDiagnostics.note("remote togglePlayPause playing=\(player?.isPlaying == true)")
             guard let player, player.hasCurrentTrack else { return .noActionableNowPlayingItem }
-            player.togglePlayPause()
+            Haptics.withoutFeedback { player.togglePlayPause() }
             return .success
         }
         center.nextTrackCommand.addTarget { [weak player] _ in
-            player?.next()
+            Haptics.withoutFeedback { player?.next() }
             return .success
         }
         center.previousTrackCommand.addTarget { [weak player] _ in
-            player?.previous()
+            Haptics.withoutFeedback { player?.previous() }
             return .success
         }
         center.changePlaybackPositionCommand.addTarget { [weak player] event in
@@ -66,11 +66,27 @@ final class NowPlayingManager {
         center.likeCommand.isEnabled = true
         center.likeCommand.localizedTitle = String(localized: "喜欢")
         center.likeCommand.localizedShortTitle = String(localized: "喜欢")
+        // Locked, the app is in the background: without a background-task
+        // assertion it can be suspended the moment this handler returns
+        // (always when paused), so the like request never finished, the
+        // platform's in-flight guard stayed set and later taps were dropped,
+        // and the heart only changed after a round trip that never came.
+        // Now: the tap means the opposite of the heart the user saw, so a
+        // stale heart only resyncs instead of inverting the tap; the heart
+        // flips at once, and the app stays awake until the platform answers.
         center.likeCommand.addTarget { [weak player] _ in
             guard let track = player?.currentTrack else { return .noActionableNowPlayingItem }
+            let wantsLike = !MPRemoteCommandCenter.shared().likeCommand.isActive
+            PlaybackDiagnostics.note("remote like want=\(wantsLike) liked=\(AccountStore.shared.isLiked(track.id))")
+            guard AccountStore.shared.isLiked(track.id) != wantsLike else {
+                NowPlayingManager.shared.refreshLikeState(force: true)
+                return .success
+            }
+            let activity = RemoteCommandActivity(name: "Coda like from lock screen")
             Task { @MainActor in
+                defer { activity.end() }
                 await AccountStore.shared.toggleLike(trackID: track.id)
-                NowPlayingManager.shared.refreshLikeState()
+                NowPlayingManager.shared.refreshLikeState(force: true)
             }
             return .success
         }
@@ -136,13 +152,22 @@ final class NowPlayingManager {
     }
 
     /// Reflects the current track's hearted state on the like command.
-    func refreshLikeState() {
-        guard let track = player?.currentTrack else {
-            MPRemoteCommandCenter.shared().likeCommand.isActive = false
-            return
-        }
-        MPRemoteCommandCenter.shared().likeCommand.isActive =
-            AccountStore.shared.isLiked(track.id)
+    /// MediaRemote only redraws the lock screen / Control Center heart when
+    /// the now-playing info is published again, so a change re-publishes it.
+    func refreshLikeState(force: Bool = false, republish: Bool = true) {
+        let command = MPRemoteCommandCenter.shared().likeCommand
+        let liked = player?.currentTrack.map { AccountStore.shared.isLiked($0.id) } ?? false
+        let changed = command.isActive != liked
+        command.isActive = liked
+        let title = liked ? String(localized: "取消喜欢") : String(localized: "喜欢")
+        command.localizedTitle = title
+        command.localizedShortTitle = title
+        guard republish, changed || force, let player, player.currentTrack != nil, !info.isEmpty else { return }
+        // Fresh position, so re-publishing never moves the lock-screen scrubber.
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = player.progress
+        info[MPNowPlayingInfoPropertyPlaybackRate] = player.isPlaying ? 1.0 : 0.0
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        NowPlayingParentFix.apply()
     }
 
     func updateMetadata(for track: Track, duration: TimeInterval) {
@@ -157,13 +182,14 @@ final class NowPlayingManager {
             // complete now-playing app (best-effort hardening for #36/#40).
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
         ]
+        // The heart's state rides along with this publish.
+        refreshLikeState(republish: false)
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         MPNowPlayingInfoCenter.default().playbackState = .playing
         NowPlayingParentFix.apply()
         // The local origin may only exist once the system has taken the
         // published info; point it at this app again on the next runloop.
         DispatchQueue.main.async { NowPlayingParentFix.apply() }
-        refreshLikeState()
 
         artworkTask?.cancel()
         // 1024px: the lock screen's tap-to-fullscreen artwork presentation
@@ -253,6 +279,30 @@ enum NowPlayingParentFix {
         guard let installedBundleID, let getLocalOrigin, let setParentApplication,
               let origin = getLocalOrigin() else { return }
         setParentApplication(origin, installedBundleID as CFString)
+        #endif
+    }
+}
+
+/// Keeps the app running while a lock-screen command's async work finishes.
+@MainActor
+private final class RemoteCommandActivity {
+    #if os(iOS)
+    private var token: UIBackgroundTaskIdentifier = .invalid
+    #endif
+
+    init(name: String) {
+        #if os(iOS)
+        token = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            MainActor.assumeIsolated { self?.end() }
+        }
+        #endif
+    }
+
+    func end() {
+        #if os(iOS)
+        guard token != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(token)
+        token = .invalid
         #endif
     }
 }

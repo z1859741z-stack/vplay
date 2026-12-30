@@ -313,6 +313,7 @@ final class AggregateMode: ObservableObject {
         let like = !isLiked(trackID)
         let userID = libraries[provider]?.userID
         set(trackID, liked: like, on: provider)
+        NowPlayingManager.shared.refreshLikeState()
         do {
             try await MusicProviderContext.scope(provider) { try await MusicLibrary.likeTrack(id: trackID, like: like) }
         } catch {

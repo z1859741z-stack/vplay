@@ -252,6 +252,7 @@ struct PlaylistDetailView: View {
                             recommendationContext: recommendationContext,
                             onRecommendationReduced: { model.replaceRecommendation($0, with: $1) }
                         )
+                        .environment(\.hidesLikedSongMark, isLikedPlaylist)
                     }
 
                     playlistStatus(detail)
