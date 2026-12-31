@@ -15,7 +15,22 @@ struct ListenTogetherSheetHost: ViewModifier {
     @ObservedObject private var controller = ListenTogetherController.shared
 
     func body(content: Content) -> some View {
-        content.sheet(isPresented: Binding(
+        let presented = controller.sheetOrigin == origin
+        content
+            // The page above the half-height sheet shows through blurred.
+            .overlay {
+                ZStack {
+                    if presented {
+                        Rectangle()
+                            .fill(.ultraThinMaterial)
+                            .ignoresSafeArea()
+                            .transition(.opacity)
+                    }
+                }
+                .allowsHitTesting(false)
+                .animation(AppAnimation.smooth, value: presented)
+            }
+            .sheet(isPresented: Binding(
             get: { controller.sheetOrigin == origin },
             set: { shown in if !shown, controller.sheetOrigin == origin { controller.sheetOrigin = nil } }
         )) {
@@ -67,6 +82,20 @@ struct ListenTogetherToolbarButton: View {
             .buttonStyle(.pressable)
             .accessibilityLabel(active ? String(localized: "一起听中") : String(localized: "一起听"))
             .accessibilityValue(chat.isActive && chat.unread > 0 ? String(localized: "\(chat.unread) 条未读消息") : "")
+            // 一起听 聊天 while the sheet is closed: the friend's message above the button, and ❤️.
+            .overlay(alignment: .top) {
+                if active, chat.isActive {
+                    ListenTogetherToolbarToast()
+                        .alignmentGuide(.top) { $0[.bottom] + 2 }
+                }
+            }
+            .overlay {
+                if active, chat.isActive {
+                    ListenTogetherHeartLayer(source: .toolbar)
+                        .frame(width: 44, height: 44)
+                        .allowsHitTesting(false)
+                }
+            }
         }
     }
 
@@ -154,55 +183,193 @@ struct ListenTogetherStatusPill: View {
 struct ListenTogetherSheet: View {
     @ObservedObject private var controller = ListenTogetherController.shared
     @ObservedObject private var chat = ListenTogetherChatController.shared
-    @State private var detent: PresentationDetent = .medium
-    @FocusState private var chatFocused: Bool
     @EnvironmentObject private var account: AccountStore
     @EnvironmentObject private var player: PlayerService
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var joining = false
     @State private var inviteText = ""
     @State private var confirmingEnd = false
     @FocusState private var inviteFocused: Bool
+    // Room layout (build 122): a half-height sheet that fits its content, and
+    // the large one with the chat history.
+    @State private var expanded = false
+    @State private var headerHeight: CGFloat = 0
+    @State private var pillHeight: CGFloat = 0
+    @State private var collapsedHeight: CGFloat = ListenTogetherSheetMetrics.lastCollapsedHeight
+    @State private var draft = ""
+    @FocusState private var chatFocused: Bool
+
+    /// Waiting for / listening with the friend: the compact room sheet.
+    private var usesRoomLayout: Bool {
+        guard ListenTogetherController.isAvailable(account: account) else { return false }
+        switch controller.phase {
+        case .waiting, .connected, .reconnecting: return true
+        default: return false
+        }
+    }
+
+    private var chatShown: Bool { usesRoomLayout && chat.isActive }
+    private var showsHistory: Bool { expanded && chatShown }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(spacing: Theme.Spacing.group) {
-                    content
-                }
-                .padding(.horizontal, Theme.Spacing.largeSection)
-                .padding(.top, 28)
-                .padding(.bottom, Theme.Spacing.largeSection)
-                .frame(maxWidth: 520)
-                .frame(maxWidth: .infinity)
-                .animation(AppAnimation.smooth, value: controller.phase)
-                .animation(AppAnimation.smooth, value: joining)
-                .animation(AppAnimation.smooth, value: controller.friend?.id)
-                .animation(AppAnimation.smooth, value: chat.isActive)
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .onChange(of: chatFocused) { focused in
-                // Typing: open the sheet fully and keep the input bar above the keyboard.
-                guard focused else { return }
-                if detent != .large { withAnimation(AppAnimation.smooth) { detent = .large } }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                    withAnimation(AppAnimation.smooth) { proxy.scrollTo(ListenTogetherChatSection.inputAnchor, anchor: .bottom) }
-                }
+        Group {
+            if usesRoomLayout {
+                roomLayout
+            } else {
+                classicLayout
             }
         }
-        .presentationDetents([.medium, .large], selection: $detent)
+        .presentationDetents(detents, selection: detentSelection)
         .presentationDragIndicator(.visible)
-        .onAppear { chat.isVisible = true }
-        .onDisappear { chat.isVisible = false; chatFocused = false }
+        .onAppear {
+            chat.sheetOpen = true
+            consumeHistoryRequest()
+            chat.isVisible = showsHistory
+        }
+        .onDisappear {
+            chat.sheetOpen = false
+            chat.isVisible = false
+            chatFocused = false
+            chat.draftChanged("")
+        }
+        .onChange(of: showsHistory) { shown in chat.isVisible = shown }
+        .onChange(of: chat.historyRequested) { requested in if requested { consumeHistoryRequest() } }
+        .onChange(of: usesRoomLayout) { _ in expanded = false }
+        .onChange(of: chat.isActive) { active in
+            if !active {
+                if expanded, usesRoomLayout { withAnimation(AppAnimation.smooth) { expanded = false } }
+                pillHeight = 0
+                updateCollapsedHeight()
+            }
+        }
         .task { await controller.checkForRoomToResume() }
-        .confirmationDialog(controller.isCreator ? String(localized: "结束一起听？") : String(localized: "退出一起听？"),
-                            isPresented: $confirmingEnd, titleVisibility: .visible) {
-            Button(controller.isCreator ? String(localized: "结束房间") : String(localized: "退出房间"), role: .destructive) {
+        .alert(String(localized: "结束一起听？"), isPresented: $confirmingEnd) {
+            Button(String(localized: "取消"), role: .cancel) {}
+            Button(String(localized: "结束"), role: .destructive) {
+                Haptics.light()
                 Task { await controller.end() }
             }
         } message: {
-            Text(controller.isCreator ? "房间会关闭，好友那边也会停止同步。" : "你会离开房间，好友可以继续听。")
+            Text("对方会收到通知，聊天也会断开")
         }
+    }
+
+    // MARK: Detents
+
+    private var fitDetent: PresentationDetent { .height(max(collapsedHeight, 240)) }
+
+    private var detents: Set<PresentationDetent> {
+        guard usesRoomLayout else { return [.medium, .large] }
+        return chatShown ? [fitDetent, .large] : [fitDetent]
+    }
+
+    /// The selection always names a detent in `detents`: it is derived from
+    /// `expanded`, and a drag to the large detent sets `expanded`.
+    private var detentSelection: Binding<PresentationDetent> {
+        Binding(
+            get: {
+                if usesRoomLayout { return showsHistory ? .large : fitDetent }
+                return expanded ? .large : .medium
+            },
+            set: { detent in
+                let large = detent == .large
+                guard large != expanded else { return }
+                withAnimation(reduceMotion ? .easeOut(duration: 0.2) : AppAnimation.smooth) { expanded = large }
+                if large, chatShown { Haptics.selectionChanged() }
+            })
+    }
+
+    private func openHistory() {
+        guard chatShown, !expanded else { return }
+        Haptics.selectionChanged()
+        withAnimation(reduceMotion ? .easeOut(duration: 0.2) : AppAnimation.smooth) { expanded = true }
+    }
+
+    private func collapseHistory() {
+        guard expanded else { return }
+        withAnimation(reduceMotion ? .easeOut(duration: 0.2) : AppAnimation.smooth) { expanded = false }
+    }
+
+    private func consumeHistoryRequest() {
+        guard chat.historyRequested else { return }
+        chat.historyRequested = false
+        if chatShown { expanded = true }
+    }
+
+    /// Collapsed height = content + input pill + the home-indicator inset.
+    /// Measured only while collapsed (the expanded layout drops the bubbles and lyric line).
+    private func updateCollapsedHeight() {
+        guard !expanded, headerHeight > 0 else { return }
+        let pill = chatShown ? pillHeight : 0
+        let height = (headerHeight + pill + ListenTogetherSheetMetrics.bottomInset).rounded()
+        guard abs(height - collapsedHeight) >= 1 else { return }
+        withAnimation(reduceMotion ? nil : AppAnimation.smooth) { collapsedHeight = height }
+        ListenTogetherSheetMetrics.lastCollapsedHeight = height
+    }
+
+    // MARK: Layouts
+
+    private var classicLayout: some View {
+        ScrollView {
+            VStack(spacing: Theme.Spacing.group) {
+                content
+            }
+            .padding(.horizontal, Theme.Spacing.largeSection)
+            .padding(.top, 28)
+            .padding(.bottom, Theme.Spacing.largeSection)
+            .frame(maxWidth: 520)
+            .frame(maxWidth: .infinity)
+            .animation(AppAnimation.smooth, value: controller.phase)
+            .animation(AppAnimation.smooth, value: joining)
+        }
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    /// Collapsed: header, title, now playing, lyric line, input pill; sized to fit.
+    /// Expanded: the same header (without bubbles and lyric) over the history drawer.
+    private var roomLayout: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                roomView
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        headerHeight = height
+                        updateCollapsedHeight()
+                    }
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .modifier(ListenTogetherBounceWhenNeeded())
+            // Exactly its content when there is room; scrolls when the keyboard leaves less.
+            .frame(maxHeight: headerHeight > 0 ? headerHeight : nil)
+            if showsHistory {
+                ListenTogetherChatHistory(focus: $chatFocused, onCollapse: collapseHistory)
+                    .padding(.horizontal, Theme.Spacing.small)
+                    .frame(minHeight: 140, maxHeight: .infinity)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else {
+                Spacer(minLength: 0)
+            }
+        }
+        .frame(maxWidth: 560)
+        .frame(maxWidth: .infinity)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if chatShown {
+                ListenTogetherChatInputPill(draft: $draft, focus: $chatFocused, expanded: showsHistory,
+                                            onOpenHistory: openHistory)
+                    .padding(.horizontal, Theme.Spacing.phonePage)
+                    .padding(.top, Theme.Spacing.small)
+                    .padding(.bottom, Theme.Spacing.control)
+                    .frame(maxWidth: 560)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        pillHeight = height
+                        updateCollapsedHeight()
+                    }
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+        }
+        .animation(AppAnimation.smooth, value: chatShown)
+        .animation(AppAnimation.smooth, value: controller.friend?.id)
+        .animation(AppAnimation.smooth, value: controller.phase)
     }
 
     @ViewBuilder
@@ -315,49 +482,78 @@ struct ListenTogetherSheet: View {
     // MARK: Room
 
     private var roomView: some View {
-        VStack(spacing: Theme.Spacing.group) {
-            ListenTogetherPair(me: controller.me, friend: controller.friend,
-                               connected: controller.phase == .connected)
-                .padding(.top, 4)
-            VStack(spacing: Theme.Spacing.tight) {
-                Text(roomTitle)
-                    .font(.system(size: 20, weight: .bold))
-                    .multilineTextAlignment(.center)
-                    .contentTransition(.opacity)
-                HStack(spacing: 6) {
-                    ListenTogetherLiveDot(color: statusColor, animating: controller.phase == .connected)
-                    Text(statusText)
-                        .font(Theme.Typography.secondary)
-                        .foregroundStyle(.secondary)
+        VStack(spacing: 0) {
+            HStack {
+                Spacer()
+                moreMenu
+            }
+            .padding(.top, 10)
+            .padding(.trailing, Theme.Spacing.small)
+            VStack(spacing: Theme.Spacing.component) {
+                ListenTogetherRoomHeader(me: controller.me, friend: controller.friend,
+                                         connected: controller.phase == .connected,
+                                         showsBubbles: chatShown && !expanded,
+                                         onOpenHistory: openHistory)
+                VStack(spacing: Theme.Spacing.tight) {
+                    Text(roomTitle)
+                        .font(.title3.bold())
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                        .contentTransition(.opacity)
+                    HStack(spacing: 6) {
+                        ListenTogetherLiveDot(color: statusColor, animating: controller.phase == .connected)
+                        Text(statusText)
+                            .font(Theme.Typography.secondary)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if let notice = controller.unplayableNotice {
+                    self.notice(notice, symbol: "exclamationmark.triangle.fill", tint: .orange)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+                if controller.friend == nil, controller.isCreator, let url = controller.shareURL {
+                    inviteCard(url)
+                        .transition(.opacity.combined(with: .scale(scale: 0.97)))
+                }
+                if let track = player.currentTrack {
+                    VStack(spacing: Theme.Spacing.small) {
+                        nowPlaying(track)
+                        if !showsHistory {
+                            ListenTogetherLyricLine(trackID: track.id, songName: track.name)
+                        }
+                    }
                 }
             }
-            if let notice = controller.unplayableNotice {
-                self.notice(notice, symbol: "exclamationmark.triangle.fill", tint: .orange)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-            }
-            if controller.friend == nil, controller.isCreator, let url = controller.shareURL {
-                inviteCard(url)
-                    .transition(.opacity.combined(with: .scale(scale: 0.97)))
-            }
-            if let track = player.currentTrack {
-                nowPlaying(track)
-            }
-            // 一起听 聊天 (Coda ↔ Coda): only while the friend is here; otherwise not built at all.
-            if chat.isActive {
-                ListenTogetherChatSection(focus: $chatFocused)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
-            }
-            Button(role: .destructive) { confirmingEnd = true } label: {
-                Text(controller.isCreator ? "结束一起听" : "退出一起听")
-                    .font(Theme.Typography.body.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, Theme.Spacing.control)
-                    .background(Capsule().fill(Color.red.opacity(0.12)))
-                    .foregroundStyle(.red)
-                    .contentShape(Capsule())
-            }
-            .buttonStyle(.pressable)
+            .padding(.horizontal, Theme.Spacing.largeSection)
+            .padding(.bottom, chatShown ? Theme.Spacing.small : Theme.Spacing.largeSection)
         }
+    }
+
+    /// ••• at the top right: 复制邀请链接 (when this side has one) and 结束一起听.
+    private var moreMenu: some View {
+        Menu {
+            if let url = controller.shareURL {
+                Button {
+                    UIPasteboard.general.string = "来和我一起听歌吧！用网易云音乐打开这个链接加入：" + url.absoluteString
+                    Haptics.light()
+                    ToastCenter.shared.show(String(localized: "邀请链接已复制"))
+                } label: {
+                    Label("复制邀请链接", systemImage: "link")
+                }
+            }
+            Button(role: .destructive) {
+                confirmingEnd = true
+            } label: {
+                Label("结束一起听", systemImage: "xmark.circle")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 17, weight: .bold))
+                .foregroundStyle(.secondary)
+                .frame(width: 44, height: 36)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(String(localized: "更多"))
     }
 
     private var roomTitle: String {
@@ -540,6 +736,33 @@ struct ListenTogetherSheet: View {
     }
 }
 
+// MARK: - Sheet metrics
+
+enum ListenTogetherSheetMetrics {
+    /// Remembered between presentations so the sheet opens at its last size.
+    nonisolated(unsafe) static var lastCollapsedHeight: CGFloat = 460
+
+    /// The home-indicator inset of the window (never the keyboard): part of a
+    /// height detent, below the input pill.
+    @MainActor static var bottomInset: CGFloat {
+        let windows = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+        return (windows.first(where: \.isKeyWindow) ?? windows.first)?.safeAreaInsets.bottom ?? 0
+    }
+}
+
+/// Bounces only when the content is taller than the scroll view (iOS 16.4+).
+struct ListenTogetherBounceWhenNeeded: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 16.4, *) {
+            content.scrollBounceBehavior(.basedOnSize)
+        } else {
+            content
+        }
+    }
+}
+
 // MARK: - Pieces
 
 struct ListenTogetherAvatar: View {
@@ -587,76 +810,6 @@ struct ListenTogetherLiveDot: View {
         pulse = false
         guard animating, !reduceMotion else { return }
         withAnimation(.easeOut(duration: 1.4).repeatForever(autoreverses: false)) { pulse = true }
-    }
-}
-
-/// The two listeners side by side, joined by a flowing line once connected.
-struct ListenTogetherPair: View {
-    let me: ListenTogetherUser?
-    let friend: ListenTogetherUser?
-    let connected: Bool
-    @State private var phase: CGFloat = 0
-    @State private var waitingPulse = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        HStack(spacing: 0) {
-            person(me, label: String(localized: "我"))
-            link
-                .frame(width: 72, height: 24)
-            if let friend {
-                person(friend, label: friend.nickname)
-                    .transition(.scale(scale: 0.6).combined(with: .opacity))
-            } else {
-                VStack(spacing: 6) {
-                    Circle()
-                        .strokeBorder(style: StrokeStyle(lineWidth: 2, dash: [5, 4]))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 64, height: 64)
-                        .overlay(Image(systemName: "person.badge.plus").font(.system(size: 22)).foregroundStyle(.secondary))
-                        .scaleEffect(waitingPulse ? 1.05 : 0.95)
-                    Text("等待好友").font(Theme.Typography.caption).foregroundStyle(.secondary)
-                }
-                .transition(.opacity)
-            }
-        }
-        .onAppear {
-            guard !reduceMotion else { return }
-            withAnimation(.linear(duration: 1.2).repeatForever(autoreverses: false)) { phase = 1 }
-            withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) { waitingPulse = true }
-        }
-    }
-
-    private func person(_ user: ListenTogetherUser?, label: String) -> some View {
-        VStack(spacing: 6) {
-            CachedAsyncImage(url: user?.avatarURL) {
-                ZStack { Circle().fill(.quaternary); Image(systemName: "person.fill").foregroundStyle(.secondary) }
-            }
-            .frame(width: 64, height: 64)
-            .clipShape(Circle())
-            .overlay(Circle().strokeBorder(Theme.accent.opacity(connected ? 0.9 : 0), lineWidth: 2))
-            Text(label).font(Theme.Typography.caption).foregroundStyle(.secondary).lineLimit(1).frame(maxWidth: 90)
-        }
-    }
-
-    private var link: some View {
-        GeometryReader { geo in
-            let y = geo.size.height / 2 - 10
-            Path { path in
-                path.move(to: CGPoint(x: 4, y: y))
-                path.addLine(to: CGPoint(x: geo.size.width - 4, y: y))
-            }
-            .stroke(style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: [3, 6], dashPhase: connected ? -phase * 9 : 0))
-            .foregroundStyle(connected ? Theme.accent : Color.secondary.opacity(0.5))
-            if connected {
-                Image(systemName: "music.note")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(Theme.accent)
-                    .position(x: geo.size.width / 2, y: y - 9)
-                    .transition(.opacity)
-            }
-        }
-        .animation(AppAnimation.smooth, value: connected)
     }
 }
 #endif

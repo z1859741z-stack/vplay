@@ -51,6 +51,39 @@ struct ListenTogetherChatPayload: Codable, Equatable, Sendable {
     /// Sender's clock, epoch ms.
     var ts: Int64
     var text: String
+    /// What this is (build 122+); absent = a text message, so build 121 messages still read.
+    /// Events (typing / heart) carry no text; build 121 drops them as invalid.
+    var kind: String? = nil
+    /// For a quoted lyric: the song it is from.
+    var song: String? = nil
+
+    var resolvedKind: ListenTogetherChatKind? {
+        guard let kind else { return .text }
+        return ListenTogetherChatKind(rawValue: kind)
+    }
+
+    /// A typing / stop / heart event: no text, never stored, never unread.
+    static func event(_ kind: ListenTogetherChatKind, id: String = UUID().uuidString, uid: String, name: String,
+                      ts: Int64) -> ListenTogetherChatPayload {
+        ListenTogetherChatPayload(v: version, id: id, uid: uid, name: name, ts: ts, text: "", kind: kind.rawValue)
+    }
+}
+
+/// What a sealed payload carries.
+enum ListenTogetherChatKind: String, Codable, Sendable, CaseIterable {
+    /// A message (stored, counts as unread).
+    case text
+    /// A lyric line sent as a quote (stored like a message).
+    case lyric
+    /// The sender is typing (at most every 2 s while the draft is not empty).
+    case typing
+    /// The sender cleared the draft or sent it.
+    case typingStop = "typing.stop"
+    /// A ❤️ floating up on both phones.
+    case heart
+
+    /// Stored in the chat and shown as a bubble.
+    var isMessage: Bool { self == .text || self == .lyric }
 }
 
 enum ListenTogetherChatCodecError: Error, Equatable {
@@ -79,9 +112,13 @@ enum ListenTogetherChatCodec {
         let plain = try AES.GCM.open(box, using: room.key, authenticating: Data(room.topic.utf8))
         let payload = try JSONDecoder().decode(ListenTogetherChatPayload.self, from: plain)
         guard payload.v == ListenTogetherChatPayload.version else { throw ListenTogetherChatCodecError.badVersion }
+        guard let kind = payload.resolvedKind else { throw ListenTogetherChatCodecError.invalid }
         let text = payload.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !payload.id.isEmpty, payload.id.count <= 64, !payload.uid.isEmpty, !text.isEmpty,
-              payload.text.count <= ListenTogetherChatPayload.maxCharacters else { throw ListenTogetherChatCodecError.invalid }
+        guard !payload.id.isEmpty, payload.id.count <= 64, !payload.uid.isEmpty,
+              payload.text.count <= ListenTogetherChatPayload.maxCharacters,
+              (payload.song?.count ?? 0) <= 200 else { throw ListenTogetherChatCodecError.invalid }
+        // Messages need text; events carry none.
+        if kind.isMessage, text.isEmpty { throw ListenTogetherChatCodecError.invalid }
         return payload
     }
 
@@ -170,6 +207,81 @@ struct ListenTogetherChatMessage: Identifiable, Equatable, Sendable {
     var date: Date
     var isMine: Bool
     var state: State
+    /// A quoted lyric line rather than typed text.
+    var isLyric = false
+    /// The song a quoted lyric is from.
+    var song: String? = nil
+}
+
+// MARK: - Typing
+
+/// Sender side: whether a draft change should send a typing event. At most
+/// one `typing` every 2 s while the draft has text; one `typing.stop` when it
+/// is cleared or sent after a `typing` went out.
+struct ListenTogetherTypingThrottle: Sendable {
+    static let interval: TimeInterval = 2
+
+    private(set) var lastSent: Date?
+
+    mutating func update(draftIsEmpty: Bool, at now: Date) -> ListenTogetherChatKind? {
+        if draftIsEmpty { return stop() }
+        if let lastSent, now.timeIntervalSince(lastSent) < Self.interval { return nil }
+        lastSent = now
+        return .typing
+    }
+
+    /// Draft sent or cleared: `typing.stop` when a `typing` is still standing.
+    mutating func stop() -> ListenTogetherChatKind? {
+        guard lastSent != nil else { return nil }
+        lastSent = nil
+        return .typingStop
+    }
+}
+
+/// Receiver side: the friend counts as typing until 3 s after their last
+/// typing event, or until a stop or a message from them arrives.
+struct ListenTogetherTypingIndicator: Sendable {
+    static let timeout: TimeInterval = 3
+
+    private(set) var lastTyping: Date?
+
+    mutating func typing(at now: Date) { lastTyping = now }
+    mutating func stop() { lastTyping = nil }
+
+    func isTyping(at now: Date) -> Bool {
+        guard let lastTyping else { return false }
+        let age = now.timeIntervalSince(lastTyping)
+        return age >= -1 && age < Self.timeout
+    }
+
+    /// Seconds until it lapses; nil when not typing.
+    func remaining(at now: Date) -> TimeInterval? {
+        guard isTyping(at: now), let lastTyping else { return nil }
+        return Self.timeout - now.timeIntervalSince(lastTyping)
+    }
+}
+
+// MARK: - Bubbles over the avatars
+
+/// The latest message of one person, floating over their avatar for a while.
+struct ListenTogetherChatBubble: Identifiable, Equatable, Sendable {
+    var id: String
+    var text: String
+    var isLyric: Bool
+    var shownAt: Date
+
+    var duration: TimeInterval { ListenTogetherBubbleTiming.duration(for: text) }
+    func isVisible(at now: Date) -> Bool { now.timeIntervalSince(shownAt) < duration }
+}
+
+enum ListenTogetherBubbleTiming {
+    static let minimum: TimeInterval = 5
+    static let maximum: TimeInterval = 10
+
+    /// ≈ 4 s + 0.15 s per character, between 5 and 10 s.
+    static func duration(for text: String) -> TimeInterval {
+        min(max(4 + 0.15 * Double(text.count), minimum), maximum)
+    }
 }
 
 /// The session's messages, in arrival order, deduplicated by id. Memory only.

@@ -257,3 +257,155 @@ private func message(_ id: String, mine: Bool = false, state: ListenTogetherChat
     log.setState(.sending, for: "f")
     #expect(log.messages.last?.state == .sending)
 }
+
+// MARK: - Build 122: events, quotes, typing, bubbles
+
+@Test func listenTogetherChatEventsSealAndOpenWithoutText() throws {
+    let room = ListenTogetherChatRoomKey(roomID: "r1", memberIDs: ["100", "200"])
+    for kind in [ListenTogetherChatKind.typing, .typingStop, .heart] {
+        let event = ListenTogetherChatPayload.event(kind, id: "e-\(kind.rawValue)", uid: "100", name: "我", ts: 1_800_000_000_000)
+        #expect(event.text.isEmpty)
+        #expect(event.kind == kind.rawValue)
+        let opened = try ListenTogetherChatCodec.open(try ListenTogetherChatCodec.seal(event, with: room), with: room)
+        #expect(opened == event)
+        #expect(opened.resolvedKind == kind)
+        #expect(opened.resolvedKind?.isMessage == false)
+    }
+    // Wire names are part of the protocol between phones.
+    #expect(ListenTogetherChatKind.typing.rawValue == "typing")
+    #expect(ListenTogetherChatKind.typingStop.rawValue == "typing.stop")
+    #expect(ListenTogetherChatKind.heart.rawValue == "heart")
+    #expect(ListenTogetherChatKind.lyric.rawValue == "lyric")
+}
+
+@Test func listenTogetherChatEventJSONShape() throws {
+    let event = ListenTogetherChatPayload.event(.heart, id: "e1", uid: "100", name: "n", ts: 5)
+    let json = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(event)) as? [String: Any])
+    #expect(json["kind"] as? String == "heart")
+    #expect(json["text"] as? String == "")
+    #expect(json["song"] == nil)
+    #expect(json["v"] as? Int == 1)
+}
+
+@Test func listenTogetherChatBuild121PayloadReadsAsText() throws {
+    // A build 121 message has no "kind": it is a text message.
+    let old = Data(#"{"v":1,"id":"m1","uid":"100","name":"a","ts":1,"text":"hi"}"#.utf8)
+    let decoded = try JSONDecoder().decode(ListenTogetherChatPayload.self, from: old)
+    #expect(decoded.kind == nil)
+    #expect(decoded.resolvedKind == .text)
+    #expect(decoded.resolvedKind?.isMessage == true)
+    #expect(payload().resolvedKind == .text)
+}
+
+@Test func listenTogetherChatRejectsBadEvents() throws {
+    let room = ListenTogetherChatRoomKey(roomID: "r1", memberIDs: ["100", "200"])
+    // A message kind still needs text.
+    var emptyLyric = payload("  ")
+    emptyLyric.kind = "lyric"
+    let sealedEmptyLyric = try ListenTogetherChatCodec.seal(emptyLyric, with: room)
+    #expect(throws: ListenTogetherChatCodecError.invalid) { try ListenTogetherChatCodec.open(sealedEmptyLyric, with: room) }
+    // Unknown kinds from a future build are dropped.
+    var unknown = payload()
+    unknown.kind = "sticker"
+    let sealedUnknown = try ListenTogetherChatCodec.seal(unknown, with: room)
+    #expect(throws: ListenTogetherChatCodecError.invalid) { try ListenTogetherChatCodec.open(sealedUnknown, with: room) }
+    // Events still need an id and a sender.
+    let noID = ListenTogetherChatPayload.event(.typing, id: "", uid: "100", name: "", ts: 1)
+    let sealedNoID = try ListenTogetherChatCodec.seal(noID, with: room)
+    #expect(throws: ListenTogetherChatCodecError.invalid) { try ListenTogetherChatCodec.open(sealedNoID, with: room) }
+    // Another room's key cannot open an event either.
+    let heart = try ListenTogetherChatCodec.seal(.event(.heart, uid: "100", name: "", ts: 1), with: room)
+    let other = ListenTogetherChatRoomKey(roomID: "r2", memberIDs: ["100", "200"])
+    #expect(throws: (any Error).self) { try ListenTogetherChatCodec.open(heart, with: other) }
+}
+
+@Test func listenTogetherChatLyricQuoteRoundTrip() throws {
+    let room = ListenTogetherChatRoomKey(roomID: "r1", memberIDs: ["100", "200"])
+    var quote = payload("사귈래 나랑 사귈래")
+    quote.kind = ListenTogetherChatKind.lyric.rawValue
+    quote.song = "나랑 사귈래"
+    let opened = try ListenTogetherChatCodec.open(try ListenTogetherChatCodec.seal(quote, with: room), with: room)
+    #expect(opened.resolvedKind == .lyric)
+    #expect(opened.resolvedKind?.isMessage == true)
+    #expect(opened.song == "나랑 사귈래")
+    #expect(opened.text == "사귈래 나랑 사귈래")
+}
+
+@Test func listenTogetherChatBubbleDuration() {
+    // ≈ 4 s + 0.15 s per character, clamped to 5–10 s.
+    #expect(ListenTogetherBubbleTiming.duration(for: "") == 5)
+    #expect(ListenTogetherBubbleTiming.duration(for: "hi") == 5)
+    #expect(abs(ListenTogetherBubbleTiming.duration(for: String(repeating: "字", count: 10)) - 5.5) < 0.0001)
+    #expect(abs(ListenTogetherBubbleTiming.duration(for: String(repeating: "a", count: 20)) - 7) < 0.0001)
+    #expect(ListenTogetherBubbleTiming.duration(for: String(repeating: "a", count: 40)) == 10)
+    #expect(ListenTogetherBubbleTiming.duration(for: String(repeating: "a", count: 500)) == 10)
+    let bubble = ListenTogetherChatBubble(id: "b", text: String(repeating: "a", count: 20), isLyric: false, shownAt: now)
+    let visibility = [6.9, 7.01].map { bubble.isVisible(at: now.addingTimeInterval($0)) }
+    #expect(visibility == [true, false])
+}
+
+@Test func listenTogetherChatTypingThrottle() {
+    var throttle = ListenTogetherTypingThrottle()
+    let steps: [ListenTogetherChatKind?] = [
+        throttle.update(draftIsEmpty: false, at: now),                          // first keystroke
+        throttle.update(draftIsEmpty: false, at: now.addingTimeInterval(1.0)),  // too soon
+        throttle.update(draftIsEmpty: false, at: now.addingTimeInterval(1.99)),
+        throttle.update(draftIsEmpty: false, at: now.addingTimeInterval(2.0)),  // 2 s later
+        throttle.update(draftIsEmpty: true, at: now.addingTimeInterval(2.5)),   // cleared
+        throttle.update(draftIsEmpty: true, at: now.addingTimeInterval(2.6)),   // still empty
+        throttle.update(draftIsEmpty: false, at: now.addingTimeInterval(2.7)),  // typing again at once
+    ]
+    #expect(steps == [.typing, nil, nil, .typing, .typingStop, nil, .typing])
+    // Sent: one stop, then nothing until typing starts again.
+    let afterSend = [throttle.stop(), throttle.stop()]
+    #expect(afterSend == [.typingStop, nil])
+}
+
+@Test func listenTogetherChatTypingIndicatorTimesOut() {
+    var indicator = ListenTogetherTypingIndicator()
+    #expect(!indicator.isTyping(at: now))
+    indicator.typing(at: now)
+    let states = [0, 2.9, 3.0, 10].map { indicator.isTyping(at: now.addingTimeInterval($0)) }
+    #expect(states == [true, true, false, false])
+    #expect(abs((indicator.remaining(at: now.addingTimeInterval(1)) ?? 0) - 2) < 0.0001)
+    // A newer typing event extends it; a stop (or a message) ends it at once.
+    indicator.typing(at: now.addingTimeInterval(2.5))
+    #expect(indicator.isTyping(at: now.addingTimeInterval(5)))
+    indicator.stop()
+    #expect(!indicator.isTyping(at: now.addingTimeInterval(2.6)))
+    #expect(indicator.remaining(at: now) == nil)
+}
+
+@Test func listenTogetherChatHeartRateLimitOnePerSecond() {
+    var limit = ListenTogetherChatRateLimit(minimumInterval: 1)
+    let taps = [0, 0.4, 0.99, 1.0, 1.5, 2.1].map { limit.take(at: now.addingTimeInterval($0)) }
+    #expect(taps == [true, false, false, true, false, true])
+}
+
+@Test func listenTogetherChatEventsNeverCountAsMessages() {
+    let messageKinds = ListenTogetherChatKind.allCases.filter(\.isMessage)
+    #expect(Set(messageKinds) == [.text, .lyric])
+}
+
+@Test func listenTogetherChatGateNeedsEverythingForEvents() {
+    // Typing / hearts ride the same connection, so the same gate applies:
+    // NetEase + signed in + in a room + friend present, foreground (or < 60 s background).
+    #expect(gate().target(now: now) != nil)
+    let blocked = [
+        gate { $0.neteaseActive = false },
+        gate { $0.signedIn = false },
+        gate { $0.roomID = nil },
+        gate { $0.friendID = nil },
+        gate { $0.sessionLive = false },
+        gate { $0.backgroundSince = now.addingTimeInterval(-120) },
+    ].map { $0.target(now: now) }
+    #expect(blocked.allSatisfy { $0 == nil })
+}
+
+@Test func listenTogetherChatLogKeepsLyricFlag() {
+    var log = ListenTogetherChatLog()
+    log.append(ListenTogetherChatMessage(id: "q", senderID: "100", senderName: "a", text: "line", date: now,
+                                         isMine: false, state: .sent, isLyric: true, song: "s"))
+    #expect(log.messages.first?.isLyric == true)
+    #expect(log.messages.first?.song == "s")
+}

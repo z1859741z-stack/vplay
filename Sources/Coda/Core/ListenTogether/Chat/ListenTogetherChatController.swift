@@ -32,9 +32,21 @@ final class ListenTogetherChatController: ObservableObject {
 
     @Published private(set) var status: Status = .off
     @Published private(set) var messages: [ListenTogetherChatMessage] = []
-    /// Friend messages received while the chat was not on screen.
+    /// Friend messages received while the chat history was not on screen.
     @Published private(set) var unread = 0
-    /// The chat section is on screen (the 一起听 sheet is open).
+    /// The friend is typing (typing events, 3 s after the last one).
+    @Published private(set) var friendTyping = false
+    /// The latest message of each person, floating over their avatar for 5–10 s.
+    @Published private(set) var myBubble: ListenTogetherChatBubble?
+    @Published private(set) var friendBubble: ListenTogetherChatBubble?
+    /// The 一起听 sheet is open (any detent). While closed, the friend's
+    /// bubble shows as a small toast by the 一起听 toolbar button.
+    @Published var sheetOpen = false
+    /// Someone tapped a bubble / toast while the sheet was closed: open it on the history.
+    @Published var historyRequested = false
+    /// ❤️ to float up: `fromMe` true for the one this device sent.
+    let hearts = PassthroughSubject<ListenTogetherHeart, Never>()
+    /// The chat history is on screen (the sheet is expanded).
     var isVisible = false {
         didSet { if isVisible, unread != 0 { unread = 0 } }
     }
@@ -68,6 +80,14 @@ final class ListenTogetherChatController: ObservableObject {
     private var roomKey: ListenTogetherChatRoomKey?
     private var log = ListenTogetherChatLog()
     private var limiter = ListenTogetherChatRateLimit()
+    private var heartLimiter = ListenTogetherChatRateLimit(minimumInterval: 1)
+    /// Incoming hearts: at most 3 a second on screen, whatever the sender does.
+    private var incomingHeartLimiter = ListenTogetherChatRateLimit(minimumInterval: 0.33)
+    private var typingThrottle = ListenTogetherTypingThrottle()
+    private var typingIndicator = ListenTogetherTypingIndicator()
+    private var typingExpiry: Task<Void, Never>?
+    private var myBubbleExpiry: Task<Void, Never>?
+    private var friendBubbleExpiry: Task<Void, Never>?
     private var connection: MQTTWebSocketConnection?
     private var brokerIndex = 0
     private var runTask: Task<Void, Never>?
@@ -153,6 +173,7 @@ final class ListenTogetherChatController: ObservableObject {
             publishMessages()
             unread = 0
         }
+        clearEphemeral()
         shutdown(reason: target == nil ? nil : "成员或房间变化")
         target = next
         roomKey = ListenTogetherChatRoomKey(roomID: next.roomID, memberIDs: next.memberIDs)
@@ -175,6 +196,7 @@ final class ListenTogetherChatController: ObservableObject {
             self.target = nil
             self.roomKey = nil
             self.status = .off
+            self.clearEphemeral()
             if self.gate.roomID == nil { self.log.removeAll(); self.publishMessages(); self.unread = 0 }
         }
     }
@@ -311,9 +333,69 @@ final class ListenTogetherChatController: ObservableObject {
         log.append(ListenTogetherChatMessage(id: payload.id, senderID: target.selfID, senderName: name, text: clean,
                                              date: Date(), isMine: true, state: .sending))
         publishMessages()
+        showBubble(ListenTogetherChatBubble(id: payload.id, text: clean, isLyric: false, shownAt: Date()), mine: true)
+        Haptics.light()
+        publish(payload)
+        if typingThrottle.stop() != nil { publishEvent(.typingStop) }
+        return true
+    }
+
+    /// Sends the lyric line as a quote; false when empty, too soon or not connected.
+    @discardableResult
+    func sendLyric(_ line: String, song: String?) -> Bool {
+        guard status == .connected, let target, let clean = ListenTogetherChatCodec.clean(line),
+              limiter.take(at: Date()) else { return false }
+        let name = ListenTogetherController.shared.me?.nickname ?? AccountStore.shared.profile?.nickname ?? ""
+        let songName = song.map { String($0.prefix(200)) }
+        var payload = ListenTogetherChatPayload(v: ListenTogetherChatPayload.version, id: UUID().uuidString,
+                                                uid: target.selfID, name: name,
+                                                ts: Int64(Date().timeIntervalSince1970 * 1000), text: clean)
+        payload.kind = ListenTogetherChatKind.lyric.rawValue
+        payload.song = songName
+        log.append(ListenTogetherChatMessage(id: payload.id, senderID: target.selfID, senderName: name, text: clean,
+                                             date: Date(), isMine: true, state: .sending, isLyric: true, song: songName))
+        publishMessages()
+        showBubble(ListenTogetherChatBubble(id: payload.id, text: clean, isLyric: true, shownAt: Date()), mine: true)
         Haptics.light()
         publish(payload)
         return true
+    }
+
+    /// The draft changed: tells the friend we are typing (at most every 2 s) or stopped.
+    func draftChanged(_ text: String) {
+        let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard status == .connected else {
+            if empty { _ = typingThrottle.stop() }
+            return
+        }
+        if let kind = typingThrottle.update(draftIsEmpty: empty, at: Date()) { publishEvent(kind) }
+    }
+
+    /// Sends a ❤️ (at most one a second); it floats up here too. False when too soon.
+    @discardableResult
+    func sendHeart() -> Bool {
+        guard status == .connected, target != nil, heartLimiter.take(at: Date()) else { return false }
+        hearts.send(ListenTogetherHeart(fromMe: true))
+        Haptics.light()
+        publishEvent(.heart)
+        return true
+    }
+
+    /// A bubble or the toast was tapped while the sheet was closed.
+    func requestHistory() {
+        historyRequested = true
+    }
+
+    /// Typing / stop / heart: QoS 0, fire and forget, never stored.
+    private func publishEvent(_ kind: ListenTogetherChatKind) {
+        guard let roomKey, let connection, let target else { return }
+        let name = ListenTogetherController.shared.me?.nickname ?? ""
+        let payload = ListenTogetherChatPayload.event(kind, uid: target.selfID, name: name,
+                                                      ts: Int64(Date().timeIntervalSince1970 * 1000))
+        Task {
+            guard let sealed = try? ListenTogetherChatCodec.seal(payload, with: roomKey) else { return }
+            try? await connection.publish(topic: roomKey.topic, payload: sealed, qos: 0)
+        }
     }
 
     /// Sends a failed message again (same id, so the friend never sees it twice).
@@ -321,12 +403,18 @@ final class ListenTogetherChatController: ObservableObject {
         guard message.isMine, message.state == .failed, status == .connected, let target else { return }
         log.setState(.sending, for: message.id)
         publishMessages()
-        publish(ListenTogetherChatPayload(v: ListenTogetherChatPayload.version, id: message.id, uid: target.selfID,
-                                          name: message.senderName, ts: Int64(message.date.timeIntervalSince1970 * 1000),
-                                          text: message.text))
+        var payload = ListenTogetherChatPayload(v: ListenTogetherChatPayload.version, id: message.id, uid: target.selfID,
+                                                name: message.senderName, ts: Int64(message.date.timeIntervalSince1970 * 1000),
+                                                text: message.text)
+        if message.isLyric {
+            payload.kind = ListenTogetherChatKind.lyric.rawValue
+            payload.song = message.song
+        }
+        publish(payload)
     }
 
     private func publish(_ payload: ListenTogetherChatPayload) {
+        // (messages only: QoS 1, marked sent on PUBACK or on our own echo)
         guard let roomKey, let connection else { return markFailed(payload.id, "未连接") }
         Task { [weak self] in
             do {
@@ -360,8 +448,10 @@ final class ListenTogetherChatController: ObservableObject {
             if droppedCount <= 3 || droppedCount % 50 == 0 { trace("丢弃无法解密的消息（共 \(droppedCount) 条）", warning: true) }
             return
         }
+        let kind = payload.resolvedKind ?? .text
         if payload.uid == target.selfID {
-            // Our own message coming back from the broker: it got there.
+            // Our own message coming back from the broker: it got there. Own events: nothing to do.
+            guard kind.isMessage else { return }
             log.setState(.sent, for: payload.id)
             publishMessages()
             return
@@ -371,16 +461,84 @@ final class ListenTogetherChatController: ObservableObject {
             trace("丢弃非房间成员的消息", warning: true)
             return
         }
+        switch kind {
+        case .typing:
+            setFriendTyping(true)
+            return
+        case .typingStop:
+            setFriendTyping(false)
+            return
+        case .heart:
+            guard incomingHeartLimiter.take(at: Date()) else { return }
+            hearts.send(ListenTogetherHeart(fromMe: false))
+            Haptics.light()
+            return
+        case .text, .lyric:
+            break
+        }
         guard !log.contains(payload.id) else { return }
         let friend = ListenTogetherController.shared.friend
         let name = friend?.id == payload.uid ? friend!.nickname : payload.name
+        let text = payload.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isLyric = kind == .lyric
         log.append(ListenTogetherChatMessage(id: payload.id, senderID: payload.uid, senderName: name,
-                                             text: payload.text.trimmingCharacters(in: .whitespacesAndNewlines),
-                                             date: Date(), isMine: false, state: .sent))
+                                             text: text, date: Date(), isMine: false, state: .sent,
+                                             isLyric: isLyric, song: isLyric ? payload.song : nil))
         receivedCount += 1
         publishMessages()
+        setFriendTyping(false)
+        showBubble(ListenTogetherChatBubble(id: payload.id, text: text, isLyric: isLyric, shownAt: Date()), mine: false)
         if !isVisible { unread = min(unread + 1, 99) }
         Haptics.light()
+    }
+
+    // MARK: Typing and bubbles
+
+    private func setFriendTyping(_ typing: Bool) {
+        typingExpiry?.cancel(); typingExpiry = nil
+        if typing {
+            typingIndicator.typing(at: Date())
+            typingExpiry = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(ListenTogetherTypingIndicator.timeout * 1_000_000_000))
+                guard !Task.isCancelled, let self else { return }
+                self.typingIndicator.stop()
+                if self.friendTyping { self.friendTyping = false }
+            }
+        } else {
+            typingIndicator.stop()
+        }
+        let now = typingIndicator.isTyping(at: Date())
+        if friendTyping != now { friendTyping = now }
+    }
+
+    /// Shows a person's latest message over their avatar; a new one replaces it and restarts the timer.
+    private func showBubble(_ bubble: ListenTogetherChatBubble, mine: Bool) {
+        let expiry = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(bubble.duration * 1_000_000_000))
+            guard !Task.isCancelled, let self else { return }
+            if mine, self.myBubble?.id == bubble.id { self.myBubble = nil }
+            if !mine, self.friendBubble?.id == bubble.id { self.friendBubble = nil }
+        }
+        if mine {
+            myBubbleExpiry?.cancel(); myBubbleExpiry = expiry
+            myBubble = bubble
+        } else {
+            friendBubbleExpiry?.cancel(); friendBubbleExpiry = expiry
+            friendBubble = bubble
+        }
+    }
+
+    /// Typing, bubbles and pending events go with the connection.
+    private func clearEphemeral() {
+        typingExpiry?.cancel(); typingExpiry = nil
+        myBubbleExpiry?.cancel(); myBubbleExpiry = nil
+        friendBubbleExpiry?.cancel(); friendBubbleExpiry = nil
+        typingIndicator.stop()
+        typingThrottle = ListenTogetherTypingThrottle()
+        if friendTyping { friendTyping = false }
+        if myBubble != nil { myBubble = nil }
+        if friendBubble != nil { friendBubble = nil }
+        historyRequested = false
     }
 
     // MARK: Helpers
@@ -411,4 +569,10 @@ final class ListenTogetherChatController: ObservableObject {
         let ns = error as NSError
         return "\(ns.domain) \(ns.code)"
     }
+}
+
+/// One ❤️ floating up.
+struct ListenTogetherHeart: Identifiable, Equatable, Sendable {
+    let id = UUID()
+    let fromMe: Bool
 }

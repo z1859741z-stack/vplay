@@ -1,97 +1,615 @@
 #if os(iOS)
+import Combine
 import SwiftUI
 import UIKit
 
-// 「一起听 聊天」 inside the 一起听 sheet, below the now-playing card. Shown only
-// while ListenTogetherChatController is active (NetEase room + friend there);
-// otherwise this view is never built. Bubbles in the NetEase 一起听 style:
-// mine on the right in the accent colour, the friend's on the left with the
-// avatar from the room info.
+// 「一起听 聊天」 pieces of the 一起听 sheet (build 122): the two avatars with
+// each person's latest message floating above them, the typing bubble, ❤️,
+// the current lyric line, the input pill and the history drawer. Built only
+// while ListenTogetherChatController is active (NetEase room + friend there),
+// except the header, which also shows the waiting state without any chat.
 
-struct ListenTogetherChatSection: View {
+private enum ChatStyle {
+    /// Translucent bubbles on the dark sheet: mine red, the friend's grey.
+    static let mineFill = Theme.accent.opacity(0.34)
+    static let friendFill = Color.white.opacity(0.12)
+    static let pillFill = Color.white.opacity(0.08)
+}
+
+// MARK: - Header: avatars + bubbles
+
+/// Me and the friend side by side, joined by a dashed line; each person's
+/// latest message (or 「正在输入」) floats above their own avatar. The bubble
+/// row keeps its height whether or not a bubble is showing, so nothing moves.
+struct ListenTogetherRoomHeader: View {
+    @ObservedObject private var chat = ListenTogetherChatController.shared
+    let me: ListenTogetherUser?
+    let friend: ListenTogetherUser?
+    let connected: Bool
+    /// Collapsed sheet with the chat on: reserve and show the bubble row.
+    let showsBubbles: Bool
+    let onOpenHistory: () -> Void
+
+    static let columnWidth: CGFloat = 132
+    static let columnGap: CGFloat = 8
+    static let avatarSide: CGFloat = 64
+    @ScaledMetric(relativeTo: .footnote) private var bubbleRowHeight: CGFloat = 56
+    @State private var dashPhase: CGFloat = 0
+    @State private var waitingPulse = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(me: ListenTogetherUser?, friend: ListenTogetherUser?, connected: Bool, showsBubbles: Bool,
+         onOpenHistory: @escaping () -> Void) {
+        self.me = me
+        self.friend = friend
+        self.connected = connected
+        self.showsBubbles = showsBubbles
+        self.onOpenHistory = onOpenHistory
+    }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            if showsBubbles {
+                HStack(alignment: .bottom, spacing: Self.columnGap) {
+                    bubbleSlot(mine: true)
+                    bubbleSlot(mine: false)
+                }
+                .frame(height: bubbleRowHeight, alignment: .bottom)
+                .transition(.opacity)
+            }
+            HStack(spacing: Self.columnGap) {
+                avatar(me, label: String(localized: "我"))
+                    .frame(width: Self.columnWidth)
+                friendColumn
+                    .frame(width: Self.columnWidth)
+            }
+            .background(alignment: .leading) { link }
+            .overlay(alignment: .topLeading) {
+                ListenTogetherHeartLayer(source: .sheet)
+                    .frame(width: Self.columnWidth * 2 + Self.columnGap, height: Self.avatarSide)
+                    .allowsHitTesting(false)
+            }
+        }
+        .animation(reduceMotion ? .easeOut(duration: 0.2) : AppAnimation.spring, value: chat.myBubble?.id)
+        .animation(reduceMotion ? .easeOut(duration: 0.2) : AppAnimation.spring, value: chat.friendBubble?.id)
+        .animation(reduceMotion ? .easeOut(duration: 0.2) : AppAnimation.spring, value: chat.friendTyping)
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(.linear(duration: 1.2).repeatForever(autoreverses: false)) { dashPhase = 1 }
+            withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) { waitingPulse = true }
+        }
+    }
+
+    // MARK: Bubbles
+
+    @ViewBuilder
+    private func bubbleSlot(mine: Bool) -> some View {
+        ZStack(alignment: .bottom) {
+            if mine, let bubble = chat.myBubble {
+                speech(bubble, mine: true)
+            } else if !mine, chat.friendTyping {
+                Button(action: onOpenHistory) {
+                    ListenTogetherSpeechBubble(fill: ChatStyle.friendFill) { ListenTogetherTypingLabel() }
+                }
+                .buttonStyle(.plain)
+                .id("typing")
+                .transition(bubbleTransition)
+                .accessibilityLabel(String(localized: "对方正在输入"))
+            } else if !mine, let bubble = chat.friendBubble {
+                speech(bubble, mine: false)
+            }
+        }
+        .frame(width: Self.columnWidth, alignment: .bottom)
+        .frame(maxHeight: .infinity, alignment: .bottom)
+    }
+
+    private func speech(_ bubble: ListenTogetherChatBubble, mine: Bool) -> some View {
+        Button(action: onOpenHistory) {
+            ListenTogetherSpeechBubble(fill: mine ? ChatStyle.mineFill : ChatStyle.friendFill) {
+                Text(bubble.isLyric ? "♪ " + bubble.text : bubble.text)
+                    .font(Theme.Typography.caption)
+                    .foregroundStyle(.white.opacity(mine ? 0.96 : 0.9))
+                    .lineLimit(2)
+                    .truncationMode(.tail)
+                    .multilineTextAlignment(.center)
+            }
+        }
+        .buttonStyle(.plain)
+        .id(bubble.id)
+        .transition(bubbleTransition)
+        .accessibilityLabel(mine ? String(localized: "我：\(bubble.text)")
+                                 : String(localized: "\(friend?.nickname ?? "")：\(bubble.text)"))
+        .accessibilityHint(String(localized: "打开聊天记录"))
+    }
+
+    private var bubbleTransition: AnyTransition {
+        guard !reduceMotion else { return .opacity }
+        return .asymmetric(insertion: .scale(scale: 0.6, anchor: .bottom).combined(with: .opacity),
+                           removal: .opacity.combined(with: .scale(scale: 0.92, anchor: .bottom)))
+    }
+
+    // MARK: Avatars
+
+    private func avatar(_ user: ListenTogetherUser?, label: String) -> some View {
+        CachedAsyncImage(url: user?.avatarURL) {
+            ZStack { Circle().fill(.quaternary); Image(systemName: "person.fill").foregroundStyle(.secondary) }
+        }
+        .frame(width: Self.avatarSide, height: Self.avatarSide)
+        .clipShape(Circle())
+        .overlay(Circle().strokeBorder(Theme.accent.opacity(connected ? 0.9 : 0), lineWidth: 2))
+        .accessibilityElement()
+        .accessibilityLabel(label)
+    }
+
+    @ViewBuilder
+    private var friendColumn: some View {
+        if let friend {
+            avatar(friend, label: friend.nickname)
+                .contentShape(Circle())
+                .onTapGesture(count: 2) {
+                    guard chat.canSend else { return }
+                    chat.sendHeart()
+                }
+                .accessibilityAction(named: Text("送一颗 ❤️")) { chat.sendHeart() }
+                .transition(.scale(scale: 0.6).combined(with: .opacity))
+        } else {
+            Circle()
+                .strokeBorder(style: StrokeStyle(lineWidth: 2, dash: [5, 4]))
+                .foregroundStyle(.secondary)
+                .frame(width: Self.avatarSide, height: Self.avatarSide)
+                .overlay(Image(systemName: "person.badge.plus").font(.system(size: 22)).foregroundStyle(.secondary))
+                .scaleEffect(waitingPulse ? 1.05 : 0.95)
+                .accessibilityLabel(String(localized: "等待好友"))
+                .transition(.opacity)
+        }
+    }
+
+    /// The dashed line between the two avatars (flowing once connected).
+    private var link: some View {
+        let half = Self.columnWidth / 2, radius = Self.avatarSide / 2
+        let start = half + radius + 6
+        let end = Self.columnWidth + Self.columnGap + half - radius - 6
+        return Path { path in
+            path.move(to: CGPoint(x: start, y: Self.avatarSide / 2))
+            path.addLine(to: CGPoint(x: end, y: Self.avatarSide / 2))
+        }
+        .stroke(style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: [5, 5], dashPhase: connected ? -dashPhase * 10 : 0))
+        .foregroundStyle(connected ? Theme.accent : Color.secondary.opacity(0.5))
+        .frame(width: Self.columnWidth * 2 + Self.columnGap, height: Self.avatarSide)
+        .animation(AppAnimation.smooth, value: connected)
+        .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Speech bubble
+
+/// A rounded bubble with a small tail at the bottom centre, pointing down at an avatar or button.
+struct ListenTogetherSpeechBubble<Content: View>: View {
+    let fill: Color
+    @ViewBuilder let content: () -> Content
+
+    static var tailHeight: CGFloat { 6 }
+
+    var body: some View {
+        content()
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .padding(.bottom, Self.tailHeight)
+            .background(ListenTogetherSpeechBubbleShape(tailHeight: Self.tailHeight).fill(fill))
+            .contentShape(Rectangle())
+    }
+}
+
+struct ListenTogetherSpeechBubbleShape: Shape {
+    var tailHeight: CGFloat
+    var tailWidth: CGFloat = 12
+
+    func path(in rect: CGRect) -> Path {
+        let body = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height - tailHeight)
+        let radius = min(15, body.height / 2)
+        var path = Path(roundedRect: body, cornerRadius: radius, style: .continuous)
+        let mid = rect.midX
+        path.move(to: CGPoint(x: mid - tailWidth / 2, y: body.maxY - 0.5))
+        path.addQuadCurve(to: CGPoint(x: mid, y: rect.maxY), control: CGPoint(x: mid - 1.5, y: body.maxY + 1))
+        path.addQuadCurve(to: CGPoint(x: mid + tailWidth / 2, y: body.maxY - 0.5), control: CGPoint(x: mid + 1.5, y: body.maxY + 1))
+        path.closeSubpath()
+        return path
+    }
+}
+
+/// 「正在输入 · · ·」 with the dots bouncing in turn.
+struct ListenTogetherTypingLabel: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Text("正在输入")
+                .font(Theme.Typography.caption)
+                .foregroundStyle(.white.opacity(0.85))
+            ListenTogetherTypingDots(animating: !reduceMotion)
+        }
+        .lineLimit(1)
+    }
+}
+
+struct ListenTogetherTypingDots: View {
+    let animating: Bool
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !animating)) { context in
+            let t = context.date.timeIntervalSinceReferenceDate
+            HStack(spacing: 3) {
+                ForEach(0..<3, id: \.self) { index in
+                    let phase = animating ? (sin((t * 2 * .pi / 1.1) - Double(index) * 0.9) + 1) / 2 : 0.5
+                    Circle()
+                        .fill(Color.white.opacity(0.45 + 0.45 * phase))
+                        .frame(width: 4, height: 4)
+                        .offset(y: -2.5 * phase)
+                }
+            }
+        }
+        .frame(height: 8)
+        .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Hearts
+
+/// ❤️ floating up. In the sheet they rise over the receiver's avatar (the
+/// friend's when I sent it, mine when the friend did); by the toolbar button
+/// they rise from the button while the sheet is closed.
+struct ListenTogetherHeartLayer: View {
+    enum Source { case sheet, toolbar }
+
+    let source: Source
+    @ObservedObject private var chat = ListenTogetherChatController.shared
+    @State private var hearts: [ListenTogetherHeart] = []
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(source: Source) {
+        self.source = source
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                ForEach(hearts) { heart in
+                    ListenTogetherFloatingHeart(reduceMotion: reduceMotion, rise: source == .sheet ? 120 : 90)
+                        .position(origin(for: heart, in: geo.size))
+                }
+            }
+        }
+        .onReceive(chat.hearts) { heart in
+            switch source {
+            case .sheet: guard chat.sheetOpen else { return }
+            case .toolbar: guard !chat.sheetOpen, !heart.fromMe else { return }
+            }
+            hearts.append(heart)
+            if hearts.count > 8 { hearts.removeFirst(hearts.count - 8) }
+            let id = heart.id
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                hearts.removeAll { $0.id == id }
+            }
+        }
+    }
+
+    private func origin(for heart: ListenTogetherHeart, in size: CGSize) -> CGPoint {
+        switch source {
+        case .toolbar:
+            return CGPoint(x: size.width / 2, y: size.height / 2)
+        case .sheet:
+            let half = ListenTogetherRoomHeader.columnWidth / 2
+            let friendX = ListenTogetherRoomHeader.columnWidth + ListenTogetherRoomHeader.columnGap + half
+            return CGPoint(x: heart.fromMe ? friendX : half, y: size.height / 2)
+        }
+    }
+}
+
+struct ListenTogetherFloatingHeart: View {
+    let reduceMotion: Bool
+    let rise: CGFloat
+    @State private var popped = false
+    @State private var risen = false
+    @State private var faded = false
+    @State private var drift = CGFloat.random(in: -18...18)
+    @State private var tilt = Double.random(in: -14...14)
+
+    init(reduceMotion: Bool, rise: CGFloat) {
+        self.reduceMotion = reduceMotion
+        self.rise = rise
+    }
+
+    var body: some View {
+        Text("❤️")
+            .font(.system(size: 30))
+            .scaleEffect(popped ? (risen ? 1.1 : 1.25) : 0.3)
+            .rotationEffect(.degrees(risen ? tilt : 0))
+            .offset(x: risen ? drift : 0, y: risen ? -rise : 0)
+            .opacity(faded ? 0 : 1)
+            .shadow(color: Theme.accent.opacity(0.45), radius: 8, y: 2)
+            .onAppear {
+                if reduceMotion {
+                    popped = true
+                    withAnimation(.easeOut(duration: 0.3).delay(0.9)) { faded = true }
+                    return
+                }
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.55)) { popped = true }
+                withAnimation(.easeOut(duration: 1.5)) { risen = true }
+                withAnimation(.easeIn(duration: 0.7).delay(0.8)) { faded = true }
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Current lyric line
+
+/// One line of the current lyric under the now-playing card (original · translation).
+/// Shown while the song has lyrics; it hides only after they have been gone
+/// 1.5 s, so a song change does not make the sheet jump twice. Long-press
+/// sends the line as a quote.
+struct ListenTogetherLyricLine: View {
+    @ObservedObject private var cursor = PlayerService.shared.lyricsCursor
+    @ObservedObject private var chat = ListenTogetherChatController.shared
+    let trackID: Int?
+    let songName: String?
+    @State private var shown = false
+    @State private var line: String?
+    @State private var hideCheck: DispatchWorkItem?
+
+    init(trackID: Int?, songName: String?) {
+        self.trackID = trackID
+        self.songName = songName
+    }
+
+    var body: some View {
+        Group {
+            if shown {
+                Text("♪ " + (line ?? "· · ·"))
+                    .font(Theme.Typography.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
+                    .contentTransition(.opacity)
+                    .animation(AppAnimation.standard, value: line)
+                    .contextMenu { menu }
+                    .transition(.opacity)
+                    .accessibilityLabel(line.map { String(localized: "当前歌词：\($0)") } ?? String(localized: "歌词"))
+            }
+        }
+        .onAppear {
+            // First layout: no animation, so the sheet measures its final height at once.
+            shown = Self.hasLyrics
+            refresh()
+        }
+        .onChange(of: cursor.activeIndex) { _ in refresh() }
+        .onChange(of: trackID) { _ in
+            line = nil
+            refresh()
+        }
+    }
+
+    @ViewBuilder
+    private var menu: some View {
+        if chat.canSend, let line, !line.isEmpty {
+            Button {
+                chat.sendLyric(Self.quoteText(line), song: songName)
+            } label: {
+                Label("发送这句歌词", systemImage: "quote.bubble")
+            }
+        }
+    }
+
+    /// The original line only (no translation) for the quote.
+    private static func quoteText(_ display: String) -> String {
+        display.components(separatedBy: "  ·  ").first ?? display
+    }
+
+    private static var hasLyrics: Bool {
+        PlayerService.shared.lyrics.map { !$0.isEmpty && !$0.isInstrumental } ?? false
+    }
+
+    private func refresh() {
+        let lyrics = PlayerService.shared.lyrics
+        let has = Self.hasLyrics
+        if has, let lyrics, let index = cursor.activeIndex, let text = Self.text(in: lyrics, at: index) {
+            line = text
+        }
+        if has {
+            hideCheck?.cancel(); hideCheck = nil
+            if !shown { withAnimation(AppAnimation.smooth) { shown = true } }
+        } else if shown, hideCheck == nil {
+            let work = DispatchWorkItem {
+                hideCheck = nil
+                if !Self.hasLyrics { withAnimation(AppAnimation.smooth) { shown = false } }
+            }
+            hideCheck = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
+        }
+    }
+
+    private static func text(in lyrics: ParsedLyrics, at index: Int) -> String? {
+        let original: String
+        let translation: String?
+        if lyrics.timeline == nil {
+            guard lyrics.lines.indices.contains(index) else { return nil }
+            original = lyrics.lines[index].text
+            translation = lyrics.lines[index].translation
+        } else {
+            let lines = lyrics.synchronizedLines
+            guard lines.indices.contains(index) else { return nil }
+            original = lines[index].text
+            translation = lines[index].translation
+        }
+        let trimmed = original.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let translation = translation?.trimmingCharacters(in: .whitespacesAndNewlines), !translation.isEmpty {
+            return trimmed + "  ·  " + translation
+        }
+        return trimmed
+    }
+}
+
+// MARK: - Input pill
+
+/// 「说点什么…」 with 「聊天记录 ︿」 and the unread badge inside; the send
+/// button replaces them once there is text.
+struct ListenTogetherChatInputPill: View {
+    @ObservedObject private var chat = ListenTogetherChatController.shared
+    @Binding var draft: String
+    var focus: FocusState<Bool>.Binding
+    let expanded: Bool
+    let onOpenHistory: () -> Void
+
+    init(draft: Binding<String>, focus: FocusState<Bool>.Binding, expanded: Bool, onOpenHistory: @escaping () -> Void) {
+        _draft = draft
+        self.focus = focus
+        self.expanded = expanded
+        self.onOpenHistory = onOpenHistory
+    }
+
+    private var trimmed: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var hasText: Bool { !trimmed.isEmpty }
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: Theme.Spacing.small) {
+            TextField(chat.canSend ? String(localized: "说点什么…") : String(localized: "聊天连接中…"),
+                      text: $draft, axis: .vertical)
+                .lineLimit(1...4)
+                .font(Theme.Typography.body)
+                .focused(focus)
+                .submitLabel(.send)
+                .onSubmit(send)
+                .padding(.vertical, 11)
+                .accessibilityLabel(String(localized: "聊天输入框"))
+                .onChange(of: draft) { value in
+                    if value.count > ListenTogetherChatPayload.maxCharacters {
+                        draft = String(value.prefix(ListenTogetherChatPayload.maxCharacters))
+                        return
+                    }
+                    chat.draftChanged(value)
+                }
+            trailing
+                .frame(minHeight: 44)
+        }
+        .padding(.leading, 18)
+        .padding(.trailing, hasText ? 6 : 14)
+        .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(ChatStyle.pillFill))
+        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Color.white.opacity(0.05), lineWidth: 0.5))
+        .animation(AppAnimation.snappy, value: hasText)
+        .animation(AppAnimation.standard, value: expanded)
+    }
+
+    @ViewBuilder
+    private var trailing: some View {
+        if hasText {
+            Button(action: send) {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 32, height: 32)
+                    .background(Circle().fill(chat.canSend ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Color.white.opacity(0.18))))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.pressable)
+            .disabled(!chat.canSend)
+            .accessibilityLabel(String(localized: "发送"))
+            .transition(.scale(scale: 0.5).combined(with: .opacity))
+        } else if !expanded {
+            Button(action: onOpenHistory) {
+                HStack(spacing: 3) {
+                    Text("聊天记录")
+                    Image(systemName: "chevron.up").font(.caption2.weight(.semibold))
+                }
+                .font(Theme.Typography.caption)
+                .foregroundStyle(.secondary)
+                .padding(.vertical, 8)
+                .padding(.trailing, chat.unread > 0 ? 6 : 0)
+                .overlay(alignment: .topTrailing) {
+                    if chat.unread > 0 {
+                        ListenTogetherChatUnreadBadge(count: chat.unread)
+                            .offset(x: 8, y: -4)
+                            .transition(.scale(scale: 0.5).combined(with: .opacity))
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.pressable)
+            .animation(AppAnimation.bouncy, value: chat.unread > 0)
+            .accessibilityLabel(String(localized: "聊天记录"))
+            .accessibilityValue(chat.unread > 0 ? String(localized: "\(chat.unread) 条未读消息") : "")
+            .transition(.opacity)
+        }
+    }
+
+    private func send() {
+        guard chat.canSend, hasText else { return }
+        if chat.send(draft) { draft = "" }
+        // Keep the keyboard up for the next message.
+        focus.wrappedValue = true
+    }
+}
+
+// MARK: - History drawer
+
+/// The full chat (memory only, this session) in the expanded sheet.
+struct ListenTogetherChatHistory: View {
     @ObservedObject private var chat = ListenTogetherChatController.shared
     @ObservedObject private var controller = ListenTogetherController.shared
     var focus: FocusState<Bool>.Binding
-    @State private var draft = ""
-    @ScaledMetric(relativeTo: .body) private var listHeight: CGFloat = 228
-    @ScaledMetric(relativeTo: .body) private var emptyHeight: CGFloat = 76
+    let onCollapse: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(focus: FocusState<Bool>.Binding) {
+    init(focus: FocusState<Bool>.Binding, onCollapse: @escaping () -> Void) {
         self.focus = focus
+        self.onCollapse = onCollapse
     }
 
-    static let inputAnchor = "lt-chat-input"
     private static let bottomAnchor = "lt-chat-bottom"
 
     var body: some View {
         VStack(spacing: 0) {
-            header
-                .padding(.horizontal, Theme.Spacing.component)
-                .padding(.top, Theme.Spacing.control)
-                .padding(.bottom, Theme.Spacing.small)
-            messageList
-            inputBar
-                .padding(.horizontal, Theme.Spacing.control)
-                .padding(.top, Theme.Spacing.small)
-                .padding(.bottom, Theme.Spacing.control)
-                .id(Self.inputAnchor)
-        }
-        .background(RoundedRectangle(cornerRadius: Theme.Radius.panel, style: .continuous)
-            .fill(Color(uiColor: .secondarySystemBackground)))
-        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.panel, style: .continuous)
-            .strokeBorder(Color.white.opacity(0.06), lineWidth: 0.5))
-    }
-
-    // MARK: Header
-
-    private var header: some View {
-        HStack(spacing: Theme.Spacing.small) {
-            Label("聊天", systemImage: "bubble.left.and.bubble.right.fill")
-                .font(Theme.Typography.secondary.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .symbolRenderingMode(.hierarchical)
-            Spacer(minLength: Theme.Spacing.small)
-            HStack(spacing: 5) {
-                if chat.status == .connecting {
-                    ProgressView().controlSize(.mini).tint(Color.secondary)
-                } else {
-                    Circle().fill(statusColor).frame(width: 6, height: 6)
-                }
-                Text(statusText)
-                    .font(Theme.Typography.badge)
+            Capsule()
+                .fill(Color.white.opacity(0.18))
+                .frame(width: 34, height: 4)
+                .padding(.top, 7)
+                .accessibilityHidden(true)
+            HStack {
+                Text("聊天")
+                    .font(Theme.Typography.secondary.weight(.semibold))
+                Spacer()
+                Button(action: onCollapse) {
+                    HStack(spacing: 3) {
+                        Text("收起")
+                        Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+                    }
+                    .font(Theme.Typography.caption)
                     .foregroundStyle(.secondary)
-                    .contentTransition(.opacity)
+                    .frame(minHeight: 32)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.pressable)
+                .accessibilityLabel(String(localized: "收起聊天记录"))
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(Capsule().fill(Color.primary.opacity(0.06)))
-            .animation(AppAnimation.standard, value: chat.status)
-            .accessibilityElement(children: .combine)
+            .padding(.horizontal, Theme.Spacing.component)
+            .padding(.top, 2)
+            messages
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(
+            RoundedRectangle(cornerRadius: Theme.Radius.panel, style: .continuous)
+                .fill(Color.white.opacity(0.045))
+                // Runs on under the input pill to the bottom of the sheet.
+                .padding(.bottom, -160)
+        )
     }
-
-    private var statusText: String {
-        switch chat.status {
-        case .connected: String(localized: "已连接聊天")
-        case .connecting: String(localized: "连接中")
-        case .unavailable, .off: String(localized: "聊天暂不可用")
-        }
-    }
-
-    private var statusColor: Color {
-        switch chat.status {
-        case .connected: .green
-        case .connecting: .orange
-        case .unavailable, .off: .secondary
-        }
-    }
-
-    // MARK: Messages
 
     @ViewBuilder
-    private var messageList: some View {
-        if chat.messages.isEmpty {
+    private var messages: some View {
+        if chat.messages.isEmpty && !chat.friendTyping {
             VStack(spacing: 6) {
                 Image(systemName: "ellipsis.bubble")
                     .font(.title3)
@@ -99,14 +617,11 @@ struct ListenTogetherChatSection: View {
                 Text(controller.friend.map { String(localized: "和 \($0.nickname) 打个招呼吧") } ?? String(localized: "打个招呼吧"))
                     .font(Theme.Typography.caption)
                     .foregroundStyle(.secondary)
-                Text("对方也要用 Coda 才能看到，网易云官方 App 看不到这里的消息")
+                Text("对方也要用 Coda")
                     .font(Theme.Typography.badge)
                     .foregroundStyle(.tertiary)
-                    .multilineTextAlignment(.center)
             }
-            .padding(.horizontal, Theme.Spacing.component)
-            .frame(maxWidth: .infinity)
-            .frame(minHeight: emptyHeight)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .transition(.opacity)
         } else {
             ScrollViewReader { proxy in
@@ -116,23 +631,23 @@ struct ListenTogetherChatSection: View {
                             row(message, index: index)
                                 .transition(insertion(for: message))
                         }
+                        if chat.friendTyping {
+                            typingRow
+                                .padding(.top, 8)
+                                .transition(.opacity)
+                        }
                         Color.clear.frame(height: 1).id(Self.bottomAnchor)
                     }
                     .padding(.horizontal, Theme.Spacing.control)
-                    .padding(.vertical, Theme.Spacing.tight)
-                    // Few messages sit at the bottom, next to the input, like a chat.
-                    .frame(minHeight: listHeight, alignment: .bottom)
+                    .padding(.vertical, Theme.Spacing.small)
                     .animation(reduceMotion ? .easeOut(duration: 0.15) : AppAnimation.spring, value: chat.messages.count)
+                    .animation(AppAnimation.standard, value: chat.friendTyping)
                 }
-                .frame(height: listHeight)
                 .scrollDismissesKeyboard(.interactively)
                 .mask(fadeMask)
                 .onAppear { proxy.scrollTo(Self.bottomAnchor, anchor: .bottom) }
-                .onChange(of: chat.messages.last?.id) { _ in
-                    withAnimation(reduceMotion ? nil : AppAnimation.smooth) {
-                        proxy.scrollTo(Self.bottomAnchor, anchor: .bottom)
-                    }
-                }
+                .onChange(of: chat.messages.last?.id) { _ in scrollToBottom(proxy) }
+                .onChange(of: chat.friendTyping) { typing in if typing { scrollToBottom(proxy) } }
                 .onChange(of: focus.wrappedValue) { focused in
                     guard focused else { return }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
@@ -144,12 +659,32 @@ struct ListenTogetherChatSection: View {
         }
     }
 
+    private func scrollToBottom(_ proxy: ScrollViewProxy) {
+        withAnimation(reduceMotion ? nil : AppAnimation.smooth) {
+            proxy.scrollTo(Self.bottomAnchor, anchor: .bottom)
+        }
+    }
+
+    private var typingRow: some View {
+        HStack(alignment: .top, spacing: 8) {
+            ListenTogetherAvatar(user: controller.friend, side: 30)
+                .accessibilityHidden(true)
+            ListenTogetherTypingLabel()
+                .padding(.horizontal, 13)
+                .padding(.vertical, 10)
+                .background(Capsule().fill(ChatStyle.friendFill))
+            Spacer(minLength: 48)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(String(localized: "对方正在输入"))
+    }
+
     /// Soft top and bottom edges, so bubbles slide out of view instead of being cut.
     private var fadeMask: some View {
         LinearGradient(stops: [
             .init(color: .clear, location: 0),
-            .init(color: .black, location: 0.05),
-            .init(color: .black, location: 0.95),
+            .init(color: .black, location: 0.04),
+            .init(color: .black, location: 0.96),
             .init(color: .clear, location: 1),
         ], startPoint: .top, endPoint: .bottom)
     }
@@ -187,65 +722,6 @@ struct ListenTogetherChatSection: View {
                                         onRetry: { chat.retry(message) })
                 .padding(.top, startsGroup && !showsTime ? 8 : 2)
         }
-    }
-
-    // MARK: Input
-
-    private var trimmedDraft: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var canSend: Bool { chat.canSend && !trimmedDraft.isEmpty }
-
-    private var inputBar: some View {
-        VStack(alignment: .trailing, spacing: 4) {
-            HStack(alignment: .bottom, spacing: Theme.Spacing.small) {
-                TextField(chat.canSend ? String(localized: "说点什么…") : String(localized: "聊天连接中…"),
-                          text: $draft, axis: .vertical)
-                    .lineLimit(1...4)
-                    .font(Theme.Typography.body)
-                    .focused(focus)
-                    .submitLabel(.send)
-                    .onSubmit(send)
-                    .onChange(of: draft) { value in
-                        if value.count > ListenTogetherChatPayload.maxCharacters {
-                            draft = String(value.prefix(ListenTogetherChatPayload.maxCharacters))
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .background(RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .fill(Color.primary.opacity(0.07)))
-                    .accessibilityLabel(String(localized: "聊天输入框"))
-                Button(action: send) {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 36, height: 36)
-                        .background(Circle().fill(canSend ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Color.primary.opacity(0.15))))
-                        .scaleEffect(canSend ? 1 : 0.92)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.pressable)
-                .disabled(!canSend)
-                .animation(AppAnimation.snappy, value: canSend)
-                .accessibilityLabel(String(localized: "发送"))
-                .padding(.bottom, 1)
-            }
-            if draft.count > ListenTogetherChatPayload.maxCharacters - 50 {
-                Text("\(draft.count)/\(ListenTogetherChatPayload.maxCharacters)")
-                    .font(Theme.Typography.badge.monospacedDigit())
-                    .foregroundStyle(draft.count >= ListenTogetherChatPayload.maxCharacters ? Color.orange : Color.secondary)
-                    .transition(.opacity)
-            }
-        }
-        .animation(AppAnimation.standard, value: draft.count > ListenTogetherChatPayload.maxCharacters - 50)
-    }
-
-    private func send() {
-        guard canSend else { return }
-        if chat.send(draft) {
-            draft = ""
-        }
-        // Keep the keyboard up for the next message.
-        focus.wrappedValue = true
     }
 }
 
@@ -293,18 +769,43 @@ struct ListenTogetherChatBubbleRow: View {
         .accessibilityLabel(accessibilityText)
     }
 
-    private var bubble: some View {
-        Text(message.text)
-            .font(Theme.Typography.body)
-            .foregroundStyle(message.isMine ? Color.white : Color.primary)
-            .multilineTextAlignment(.leading)
+    @ViewBuilder
+    private var content: some View {
+        if message.isLyric {
+            // Quote style: a bar on the leading edge, the line, and the song under it.
+            HStack(alignment: .top, spacing: 8) {
+                Capsule()
+                    .fill(Color.white.opacity(0.45))
+                    .frame(width: 2.5)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(message.text)
+                        .font(Theme.Typography.body)
+                        .foregroundStyle(Color.white.opacity(0.95))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("♪ " + (message.song.flatMap { $0.isEmpty ? nil : $0 } ?? String(localized: "歌词")))
+                        .font(Theme.Typography.badge)
+                        .foregroundStyle(Color.white.opacity(0.6))
+                        .lineLimit(1)
+                }
+            }
             .fixedSize(horizontal: false, vertical: true)
+        } else {
+            Text(message.text)
+                .font(Theme.Typography.body)
+                .foregroundStyle(Color.white.opacity(message.isMine ? 0.97 : 0.92))
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var bubble: some View {
+        content
             .textSelection(.enabled)
             .padding(.horizontal, 13)
             .padding(.vertical, 8)
             .background(
                 ListenTogetherChatBubbleShape(isMine: message.isMine, startsGroup: startsGroup, endsGroup: endsGroup)
-                    .fill(message.isMine ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Color.white.opacity(0.11)))
+                    .fill(message.isMine ? ChatStyle.mineFill : ChatStyle.friendFill)
             )
             .opacity(message.state == .sending ? 0.75 : 1)
             .animation(AppAnimation.standard, value: message.state)
@@ -340,7 +841,8 @@ struct ListenTogetherChatBubbleRow: View {
         case .failed: state = String(localized: "，发送失败")
         case .sent: state = ""
         }
-        return "\(who)：\(message.text)\(state)"
+        let prefix = message.isLyric ? String(localized: "歌词 ") : ""
+        return "\(who)：\(prefix)\(message.text)\(state)"
     }
 }
 
@@ -353,8 +855,6 @@ struct ListenTogetherChatBubbleShape: Shape {
     func path(in rect: CGRect) -> Path {
         let big: CGFloat = 18, small: CGFloat = 5
         let limit = min(rect.width, rect.height) / 2
-        // NetEase-style: the first bubble of a group has a small corner by the
-        // avatar; inside a group the sender's side stays tight, the last one rounds off.
         let sideTop = small
         let sideBottom = endsGroup ? big : small
         let tl = min(isMine ? big : sideTop, limit)
@@ -380,9 +880,54 @@ struct ListenTogetherChatBubbleShape: Shape {
     }
 }
 
+// MARK: - Toolbar toast
+
+/// The friend's latest message as a small bubble above the 一起听 toolbar
+/// button while the sheet is closed (same 5–10 s as in the sheet). Tap opens
+/// the sheet on the history.
+struct ListenTogetherToolbarToast: View {
+    @ObservedObject private var chat = ListenTogetherChatController.shared
+    @ObservedObject private var controller = ListenTogetherController.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            if !chat.sheetOpen, chat.isActive, controller.room != nil, let bubble = chat.friendBubble {
+                Button {
+                    chat.requestHistory()
+                    controller.present(from: .nowPlaying)
+                } label: {
+                    ListenTogetherSpeechBubble(fill: Color(white: 0.2).opacity(0.92)) {
+                        HStack(alignment: .top, spacing: 6) {
+                            ListenTogetherAvatar(user: controller.friend, side: 18)
+                            Text(bubble.isLyric ? "♪ " + bubble.text : bubble.text)
+                                .font(Theme.Typography.caption)
+                                .foregroundStyle(.white)
+                                .lineLimit(2)
+                                .truncationMode(.tail)
+                                .multilineTextAlignment(.leading)
+                        }
+                        .frame(maxWidth: 190, alignment: .leading)
+                    }
+                    .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
+                }
+                .buttonStyle(.pressable)
+                .id(bubble.id)
+                .transition(reduceMotion ? .opacity
+                            : .scale(scale: 0.6, anchor: .bottom).combined(with: .opacity))
+                .accessibilityLabel(String(localized: "\(controller.friend?.nickname ?? "")：\(bubble.text)"))
+                .accessibilityHint(String(localized: "打开聊天记录"))
+            }
+        }
+        .fixedSize()
+        .animation(reduceMotion ? .easeOut(duration: 0.2) : AppAnimation.spring, value: chat.friendBubble?.id)
+        .animation(AppAnimation.standard, value: chat.sheetOpen)
+    }
+}
+
 // MARK: - Unread badge
 
-/// The count of unread chat messages on the 一起听 toolbar button.
+/// The count of unread chat messages (toolbar button, 聊天记录).
 struct ListenTogetherChatUnreadBadge: View {
     let count: Int
 
