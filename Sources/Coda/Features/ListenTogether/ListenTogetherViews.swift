@@ -37,6 +37,7 @@ extension View {
 /// while a session is open (green once the friend is connected).
 struct ListenTogetherToolbarButton: View {
     @ObservedObject private var controller = ListenTogetherController.shared
+    @ObservedObject private var chat = ListenTogetherChatController.shared
     @EnvironmentObject private var account: AccountStore
 
     var body: some View {
@@ -48,16 +49,24 @@ struct ListenTogetherToolbarButton: View {
                     .foregroundStyle(active ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(.white.opacity(0.65)))
                     .frame(width: 44, height: 44)
                     .overlay(alignment: .topTrailing) {
-                        if active {
+                        if active, chat.isActive, chat.unread > 0 {
+                            // 一起听 聊天: unread messages while the sheet is closed.
+                            ListenTogetherChatUnreadBadge(count: chat.unread)
+                                .padding(.top, 4)
+                                .padding(.trailing, 0)
+                                .transition(.scale(scale: 0.5).combined(with: .opacity))
+                        } else if active {
                             ListenTogetherLiveDot(color: dotColor, animating: controller.phase == .connected)
                                 .padding(.top, 9)
                                 .padding(.trailing, 5)
                         }
                     }
+                    .animation(AppAnimation.bouncy, value: chat.unread > 0)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.pressable)
             .accessibilityLabel(active ? String(localized: "一起听中") : String(localized: "一起听"))
+            .accessibilityValue(chat.isActive && chat.unread > 0 ? String(localized: "\(chat.unread) 条未读消息") : "")
         }
     }
 
@@ -144,6 +153,9 @@ struct ListenTogetherStatusPill: View {
 
 struct ListenTogetherSheet: View {
     @ObservedObject private var controller = ListenTogetherController.shared
+    @ObservedObject private var chat = ListenTogetherChatController.shared
+    @State private var detent: PresentationDetent = .medium
+    @FocusState private var chatFocused: Bool
     @EnvironmentObject private var account: AccountStore
     @EnvironmentObject private var player: PlayerService
     @Environment(\.dismiss) private var dismiss
@@ -153,21 +165,35 @@ struct ListenTogetherSheet: View {
     @FocusState private var inviteFocused: Bool
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: Theme.Spacing.group) {
-                content
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: Theme.Spacing.group) {
+                    content
+                }
+                .padding(.horizontal, Theme.Spacing.largeSection)
+                .padding(.top, 28)
+                .padding(.bottom, Theme.Spacing.largeSection)
+                .frame(maxWidth: 520)
+                .frame(maxWidth: .infinity)
+                .animation(AppAnimation.smooth, value: controller.phase)
+                .animation(AppAnimation.smooth, value: joining)
+                .animation(AppAnimation.smooth, value: controller.friend?.id)
+                .animation(AppAnimation.smooth, value: chat.isActive)
             }
-            .padding(.horizontal, Theme.Spacing.largeSection)
-            .padding(.top, 28)
-            .padding(.bottom, Theme.Spacing.largeSection)
-            .frame(maxWidth: 520)
-            .frame(maxWidth: .infinity)
-            .animation(AppAnimation.smooth, value: controller.phase)
-            .animation(AppAnimation.smooth, value: joining)
-            .animation(AppAnimation.smooth, value: controller.friend?.id)
+            .scrollDismissesKeyboard(.interactively)
+            .onChange(of: chatFocused) { focused in
+                // Typing: open the sheet fully and keep the input bar above the keyboard.
+                guard focused else { return }
+                if detent != .large { withAnimation(AppAnimation.smooth) { detent = .large } }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    withAnimation(AppAnimation.smooth) { proxy.scrollTo(ListenTogetherChatSection.inputAnchor, anchor: .bottom) }
+                }
+            }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.medium, .large], selection: $detent)
         .presentationDragIndicator(.visible)
+        .onAppear { chat.isVisible = true }
+        .onDisappear { chat.isVisible = false; chatFocused = false }
         .task { await controller.checkForRoomToResume() }
         .confirmationDialog(controller.isCreator ? String(localized: "结束一起听？") : String(localized: "退出一起听？"),
                             isPresented: $confirmingEnd, titleVisibility: .visible) {
@@ -315,6 +341,11 @@ struct ListenTogetherSheet: View {
             }
             if let track = player.currentTrack {
                 nowPlaying(track)
+            }
+            // 一起听 聊天 (Coda ↔ Coda): only while the friend is here; otherwise not built at all.
+            if chat.isActive {
+                ListenTogetherChatSection(focus: $chatFocused)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
             Button(role: .destructive) { confirmingEnd = true } label: {
                 Text(controller.isCreator ? "结束一起听" : "退出一起听")

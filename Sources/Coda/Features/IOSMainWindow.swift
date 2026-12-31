@@ -895,6 +895,8 @@ public struct IOSMainWindow: View {
                 await account.bootstrap()
                 // 一起听: offer to continue a room left open when the app closed (NetEase only).
                 await ListenTogetherController.shared.checkForRoomToResume()
+                // 一起听 聊天: watches the session; connects only while in a room with the friend there.
+                ListenTogetherChatController.shared.start()
                 if settings.autoCheckUpdates {
                     IOSUpdater.shared.check(interactive: false)
                 }
