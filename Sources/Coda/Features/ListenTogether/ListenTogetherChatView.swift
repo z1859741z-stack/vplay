@@ -347,14 +347,27 @@ struct ListenTogetherFloatingHeart: View {
 /// Shown while the song has lyrics; it hides only after they have been gone
 /// 1.5 s, so a song change does not make the sheet jump twice. Long-press
 /// sends the line as a quote.
+///
+/// Timing (123): the line is chosen from `LyricsCursor` itself — the same
+/// projected engine clock, per-song offset, 0.2 s line lead and line
+/// selection as the lyrics page — and redrawn by a TimelineView scheduled at
+/// the exact next line boundary, instead of waiting for the cursor to publish
+/// `activeIndex` (which off the lyrics page only happens on a 200 ms sample or
+/// a sleep-based transition) and then cross-fading for 0.25 s. Seeks, pauses
+/// and song changes re-plan at once through `timingRevision`. The text swaps
+/// without animation (114 rule: no motion here at all).
 struct ListenTogetherLyricLine: View {
     @ObservedObject private var cursor = PlayerService.shared.lyricsCursor
     @ObservedObject private var chat = ListenTogetherChatController.shared
+    @ObservedObject private var budget = RenderBudget.shared
     let trackID: Int?
     let songName: String?
     @State private var shown = false
-    @State private var line: String?
+    /// The last line shown, kept through an empty (interlude) line.
+    @State private var held: (trackID: Int?, text: String)?
     @State private var hideCheck: DispatchWorkItem?
+    /// 「一起听 歌词行」 is logged once per song.
+    @MainActor private static var loggedTrackID: Int?
 
     init(trackID: Int?, songName: String?) {
         self.trackID = trackID
@@ -364,36 +377,67 @@ struct ListenTogetherLyricLine: View {
     var body: some View {
         Group {
             if shown {
-                Text("♪ " + (line ?? "· · ·"))
-                    .font(Theme.Typography.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
-                    .contentShape(Rectangle())
-                    .contentTransition(.opacity)
-                    .animation(AppAnimation.standard, value: line)
-                    .contextMenu { menu }
-                    .transition(.opacity)
-                    .accessibilityLabel(line.map { String(localized: "当前歌词：\($0)") } ?? String(localized: "歌词"))
+                TimelineView(.explicit(boundaries)) { context in
+                    lineView(Self.currentText(at: max(context.date, Date()), cursor: cursor) ?? heldText)
+                }
+                .transition(.opacity)
             }
         }
         .onAppear {
             // First layout: no animation, so the sheet measures its final height at once.
             shown = Self.hasLyrics
+            PlayerService.shared.listenTogetherLyricLineVisible = true
             refresh()
         }
+        .onDisappear {
+            PlayerService.shared.listenTogetherLyricLineVisible = false
+        }
         .onChange(of: cursor.activeIndex) { _ in refresh() }
+        .onChange(of: cursor.timingRevision) { _ in refresh() }
         .onChange(of: trackID) { _ in
-            line = nil
+            held = nil
             refresh()
         }
     }
 
+    private var heldText: String? {
+        guard let held, held.trackID == trackID else { return nil }
+        return held.text
+    }
+
+    /// The next few line boundaries on the wall clock (each nudged 2 ms past
+    /// the boundary so the redraw lands on the new line). Empty while paused,
+    /// inactive (background / locked) or with the sheet's line hidden; the
+    /// view re-plans on every focus change, seek, pause or song change.
+    private var boundaries: [Date] {
+        _ = cursor.timingRevision
+        guard budget.isActive, cursor.isAdvancing else { return [] }
+        var dates: [Date] = []
+        var from = Date()
+        while dates.count < 6, let next = cursor.nextFocusChange(after: from) {
+            let date = next.addingTimeInterval(0.002)
+            dates.append(date)
+            from = date
+        }
+        return dates
+    }
+
+    private func lineView(_ line: String?) -> some View {
+        Text("♪ " + (line ?? "· · ·"))
+            .font(Theme.Typography.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+            .contextMenu { menu(line) }
+            .accessibilityLabel(line.map { String(localized: "当前歌词：\($0)") } ?? String(localized: "歌词"))
+    }
+
     @ViewBuilder
-    private var menu: some View {
+    private func menu(_ line: String?) -> some View {
         if chat.canSend, let line, !line.isEmpty {
             Button {
                 chat.sendLyric(Self.quoteText(line), song: songName)
@@ -412,13 +456,20 @@ struct ListenTogetherLyricLine: View {
         PlayerService.shared.lyrics.map { !$0.isEmpty && !$0.isInstrumental } ?? false
     }
 
+    /// The text of the line the lyrics page focuses at `date`.
+    private static func currentText(at date: Date, cursor: LyricsCursor) -> String? {
+        guard hasLyrics, let lyrics = PlayerService.shared.lyrics,
+              let index = cursor.focusIndex(at: date) else { return nil }
+        return text(in: lyrics, at: index)
+    }
+
     private func refresh() {
-        let lyrics = PlayerService.shared.lyrics
         let has = Self.hasLyrics
-        if has, let lyrics, let index = cursor.activeIndex, let text = Self.text(in: lyrics, at: index) {
-            line = text
+        if has, let text = Self.currentText(at: Date(), cursor: cursor) {
+            if held?.text != text || held?.trackID != trackID { held = (trackID, text) }
         }
         if has {
+            logTimingOnce()
             hideCheck?.cancel(); hideCheck = nil
             if !shown { withAnimation(AppAnimation.smooth) { shown = true } }
         } else if shown, hideCheck == nil {
@@ -431,7 +482,18 @@ struct ListenTogetherLyricLine: View {
         }
     }
 
-    private static func text(in lyrics: ParsedLyrics, at index: Int) -> String? {
+    private func logTimingOnce() {
+        guard let trackID, Self.loggedTrackID != trackID,
+              PlayerService.shared.currentTrack?.id == trackID else { return }
+        Self.loggedTrackID = trackID
+        let lead = cursor.leadTime, offset = cursor.songOffset
+        RunLog.info(.playback, "一起听 歌词行 \(trackID) 时间源=LyricsCursor 引擎时钟投影（与歌词页同一时钟与选行）"
+            + " 提前 \(String(format: "%.1f", lead))s（\(lead > 0 ? "逐行" : "逐字")）"
+            + " 单曲偏移 \(String(format: "%+.1f", offset))s · 刷新=行边界定时"
+            + (budget.isActive ? "" : "（未激活，暂停）"))
+    }
+
+    static func text(in lyrics: ParsedLyrics, at index: Int) -> String? {
         let original: String
         let translation: String?
         if lyrics.timeline == nil {

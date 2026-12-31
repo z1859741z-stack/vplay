@@ -1432,6 +1432,23 @@ final class PlayerService: ObservableObject {
         }
     }
 
+    /// The 一起听 sheet's lyric line is on screen: sample the engine as often
+    /// as for the lyrics page so both read the same fresh clock (not in Low
+    /// Power Mode or when the phone is hot; the line still schedules itself
+    /// from the projected clock then).
+    var listenTogetherLyricLineVisible = false {
+        didSet {
+            guard listenTogetherLyricLineVisible != oldValue, listenTogetherLyricLineVisible, clockIsActive else { return }
+            updateLyricsCursor(at: livePlaybackTime)
+            startClockSampling()
+        }
+    }
+
+    private static var allowsFastLyricSampling: Bool {
+        let info = ProcessInfo.processInfo
+        return !info.isLowPowerModeEnabled && info.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue
+    }
+
     private var clockIsActive: Bool {
         isPlaying || isBuffering || engine.state == .playing || engine.state == .loading
     }
@@ -1443,6 +1460,7 @@ final class PlayerService: ObservableObject {
             return .milliseconds(500)
         }
         let showsLyrics = showNowPlaying || activePanel == .lyrics
+            || (listenTogetherLyricLineVisible && Self.allowsFastLyricSampling)
         #else
         let showsLyrics = showNowPlaying || activePanel == .lyrics || SettingsManager.shared.showDesktopLyrics
         if !MainWindowVisibility.shared.isVisible && !SettingsManager.shared.showDesktopLyrics {

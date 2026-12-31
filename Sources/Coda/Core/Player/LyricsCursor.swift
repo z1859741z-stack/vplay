@@ -13,6 +13,11 @@ final class LyricsCursor: ObservableObject {
     @Published var seekRevision: UInt = 0 {
         didSet { restartTransitions() }
     }
+    /// Bumps when the clock's basis changes (lyrics, rate/pause, lead, per-song
+    /// offset, or a re-anchor too large to slew such as a seek), never on a
+    /// routine sample, so a view that schedules its own updates from the
+    /// clock (the 一起听 lyric line) re-plans at once.
+    @Published private(set) var timingRevision: UInt = 0
 
     private var clock = LyricPlaybackClock()
     private var lyrics: ParsedLyrics?
@@ -58,6 +63,7 @@ final class LyricsCursor: ObservableObject {
         // true position. Snapping to each one stutters the wipe and can bounce
         // focus back across a line boundary; slew small errors, never reversing.
         var anchor = time
+        var slewed = false
         if !changed, timeOffset == self.timeOffset, advanceTime == self.advanceTime,
            nextRate > 0, self.rate > 0 {
             let projected = clock.position(at: date, duration: self.duration)
@@ -65,6 +71,7 @@ final class LyricsCursor: ObservableObject {
             if abs(drift) < Self.slewLimit {
                 let elapsed = max(date.timeIntervalSince(lastSample), 0)
                 anchor = projected + max(drift * 0.08, -elapsed * self.rate * 0.5)
+                slewed = true
             }
         }
         lastSample = date
@@ -74,16 +81,58 @@ final class LyricsCursor: ObservableObject {
         self.rate = nextRate
         clock.reanchor(to: anchor, rate: nextRate, at: date)
         let current = publishPosition(at: date)
+        if changed || stateChanged || (!slewed && nextRate > 0) {
+            timingRevision &+= 1
+        }
         if changed || stateChanged || transition == nil
             || previousNextTransitionTime != current.nextTransitionTime {
             restartTransitions()
         }
     }
 
+    // MARK: Reading the clock without waiting for a publish
+
+    /// The lyric time the line focus is chosen at: the projected engine
+    /// clock plus the per-song offset and the line lead, exactly as published.
+    func focusTime(at date: Date = Date()) -> TimeInterval {
+        clock.position(at: date, duration: duration) + timeOffset + advanceTime
+    }
+
+    /// The line the lyrics page focuses at `date`, computed from the same
+    /// clock, offsets and selection as `activeIndex`, without waiting for the
+    /// next sample or scheduled transition to publish it.
+    func focusIndex(at date: Date = Date()) -> Int? {
+        Self.focusIndex(at: focusTime(at: date), in: lines, indicesByID: indicesByID)
+    }
+
+    /// When the focus can next change on the wall clock; nil while paused or
+    /// after the last line.
+    func nextFocusChange(after date: Date = Date()) -> Date? {
+        guard rate > 0 else { return nil }
+        let time = focusTime(at: date)
+        guard let next = LyricPlaybackTimeline.position(at: time, in: lines).nextTransitionTime else { return nil }
+        return date.addingTimeInterval(max(next - time, 0) / rate)
+    }
+
+    /// The line lead (0.2 s for line-timed lyrics, 0 with word timing) and the per-song offset.
+    var leadTime: TimeInterval { advanceTime }
+    var songOffset: TimeInterval { timeOffset }
+    var isAdvancing: Bool { rate > 0 }
+
+    /// The shared line selection: the highlighted line at `lyricTime`, as an
+    /// index into `ParsedLyrics.synchronizedLines` (== `lines` indices).
+    nonisolated static func focusIndex(at lyricTime: TimeInterval, in lines: [TimedLyricLine],
+                           indicesByID: [String: Int]? = nil) -> Int? {
+        guard lyricTime.isFinite else { return nil }
+        let position = LyricPlaybackTimeline.position(at: lyricTime, in: lines)
+        guard let id = position.highlightedLyricID else { return nil }
+        if let indicesByID { return indicesByID[id] }
+        return lines.firstIndex { $0.id == id }
+    }
+
     @discardableResult
     private func publishPosition(at date: Date = Date()) -> LyricPlaybackPosition {
-        let position = LyricPlaybackTimeline.position(
-            at: clock.position(at: date, duration: duration) + timeOffset + advanceTime, in: lines)
+        let position = LyricPlaybackTimeline.position(at: focusTime(at: date), in: lines)
         lastNextTransitionTime = position.nextTransitionTime
         let index = position.highlightedLyricID.flatMap { indicesByID[$0] }
         let active = Set(position.activeLyricIDs.compactMap { indicesByID[$0] })
