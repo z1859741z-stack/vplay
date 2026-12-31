@@ -448,3 +448,30 @@ struct ListenTogetherChatTests {
         #expect(shown.allSatisfy { !$0.isPending })
     }
 }
+
+@Suite("一起听 chat lock (实验)")
+struct ListenTogetherChatLockTests {
+    @Test func noLockWhenZeroOrMissing() {
+        #expect(ListenTogetherChatLock.from(nil, at: t0) == nil)
+        #expect(ListenTogetherChatLock.from(ListenTogetherChatState(hasChatRoomId: true), at: t0) == nil)
+        #expect(ListenTogetherChatLock.from(ListenTogetherChatState(unlockTextChatNeededMs: 0, unlockChatNeededMs: 600_000), at: t0) == nil)
+    }
+
+    @Test func textValueGatesAndFallsBackToGeneral() {
+        let text = ListenTogetherChatLock.from(ListenTogetherChatState(unlockTextChatNeededMs: 540_000, unlockChatNeededMs: 0), at: t0)
+        #expect(text?.remainingMs == 540_000)
+        let general = ListenTogetherChatLock.from(ListenTogetherChatState(unlockChatNeededMs: 90_000), at: t0)
+        #expect(general?.remainingMs == 90_000)
+    }
+
+    @Test func countsDownLocallyAndRoundsMinutesUp() {
+        let lock = ListenTogetherChatLock(remainingMs: 540_000, readAt: t0)
+        #expect(lock.minutesLeft(at: t0) == 9)
+        #expect(lock.minutesLeft(at: t0.addingTimeInterval(1)) == 9)
+        #expect(lock.minutesLeft(at: t0.addingTimeInterval(481)) == 1)
+        #expect(lock.isLocked(at: t0.addingTimeInterval(539)))
+        #expect(!lock.isLocked(at: t0.addingTimeInterval(540)))
+        #expect(lock.minutesLeft(at: t0.addingTimeInterval(600)) == 0)
+        #expect(ListenTogetherChatLock(remainingMs: 1, readAt: t0).minutesLeft(at: t0) == 1)
+    }
+}

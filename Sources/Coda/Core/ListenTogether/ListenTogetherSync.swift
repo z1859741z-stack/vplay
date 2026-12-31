@@ -107,6 +107,8 @@ struct ListenTogetherRoom: Equatable, Sendable {
     var users: [ListenTogetherUser]
     /// Scalar fields the plugin passed through (expiry, intervals…), by name.
     var extras: [String: String] = [:]
+    /// What the room replies said about its chat (plugin 1.2.2-ethan+), nil when unknown.
+    var chat: ListenTogetherChatState? = nil
 
     func friend(of selfID: String) -> ListenTogetherUser? { users.first { $0.id != selfID } }
 }
@@ -221,6 +223,43 @@ struct ListenTogetherClock: Equatable, Sendable {
 }
 
 // MARK: - Chat (实验)
+
+/// The room's chat as the status reply describes it (numbers only; the chat
+/// room id itself stays in the plugin). `unlockTextChatNeededMs` /
+/// `unlockChatNeededMs` are inferred to be the listening time still needed
+/// before (text) chat unlocks; the run log watches them to confirm they fall.
+struct ListenTogetherChatState: Equatable, Sendable {
+    var hasChatRoomId = false
+    var ltType: String?
+    var unlockTextChatNeededMs: Int?
+    var unlockChatNeededMs: Int?
+
+    /// The wait that gates sending text: the text-chat one, else the general one.
+    var lockMs: Int? { unlockTextChatNeededMs ?? unlockChatNeededMs }
+}
+
+/// The send lock, counted down locally between status reads.
+struct ListenTogetherChatLock: Equatable, Sendable {
+    /// ms still needed when last read from the server, and when that was.
+    var remainingMs: Int
+    var readAt: Date
+
+    /// ms left at `now` (never below 0).
+    func remaining(at now: Date) -> Int {
+        max(0, remainingMs - Int(now.timeIntervalSince(readAt) * 1000))
+    }
+    func isLocked(at now: Date) -> Bool { remaining(at: now) > 0 }
+    /// Whole minutes shown in 「聊天将在 X 分钟后解锁」 (rounded up, at least 1 while locked).
+    func minutesLeft(at now: Date) -> Int {
+        let ms = remaining(at: now)
+        return ms <= 0 ? 0 : max(1, Int((Double(ms) / 60_000).rounded(.up)))
+    }
+    /// From a status reply: a lock while the gating value is > 0, else nil.
+    static func from(_ chat: ListenTogetherChatState?, at now: Date) -> ListenTogetherChatLock? {
+        guard let ms = chat?.lockMs, ms > 0 else { return nil }
+        return ListenTogetherChatLock(remainingMs: ms, readAt: now)
+    }
+}
 
 struct ListenTogetherChatMessage: Equatable, Sendable, Identifiable {
     var userId: String

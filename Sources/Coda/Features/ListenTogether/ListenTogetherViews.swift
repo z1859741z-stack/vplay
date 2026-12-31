@@ -371,6 +371,20 @@ struct ListenTogetherSheet: View {
                     }
                 }
             }
+            if let lock = controller.chatLock {
+                TimelineView(.periodic(from: .now, by: 15)) { context in
+                    if lock.isLocked(at: context.date) {
+                        Label("聊天将在 \(lock.minutesLeft(at: context.date)) 分钟后解锁", systemImage: "lock.fill")
+                            .font(Theme.Typography.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text("（推测：网易云要求一起听满一定时长才能聊天，按服务器的 unlockTextChatNeededMs 倒计时）")
+                            .font(Theme.Typography.caption)
+                            .foregroundStyle(.tertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
             if let notice = controller.chatNotice {
                 Text(notice)
                     .font(Theme.Typography.caption)
@@ -395,7 +409,7 @@ struct ListenTogetherSheet: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.pressable)
-                .disabled(controller.chatSending || chatText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(controller.chatSending || chatLocked || chatText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding(Theme.Spacing.component)
@@ -421,9 +435,12 @@ struct ListenTogetherSheet: View {
         .frame(maxWidth: .infinity, alignment: message.isMine ? .trailing : .leading)
     }
 
+    /// Sending is off while the room's chat unlock wait is still running.
+    private var chatLocked: Bool { controller.chatLock?.isLocked(at: Date()) == true }
+
     private func sendChat() {
         let text = chatText
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !controller.chatSending else { return }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !controller.chatSending, !chatLocked else { return }
         chatText = ""
         Task { await controller.sendChat(text) }
     }
