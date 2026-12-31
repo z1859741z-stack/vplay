@@ -128,29 +128,6 @@ struct ListenTogetherClient {
         _ = try await invoke("endRoom", [.string(roomID)])
     }
 
-    // MARK: - Chat (实验)
-
-    /// The plugin has the experimental chat calls (1.2.1-ethan+).
-    var supportsChat: Bool { platform.has(Self.capability, "chatHistory") && platform.has(Self.capability, "chatSend") }
-
-    func chatHistory(roomID: String, selfID: String) async throws -> (messages: [ListenTogetherChatMessage], via: String, chat: ListenTogetherChatState?) {
-        let value = try await invoke("chatHistory", [.string(roomID)], timeout: 15)
-        let messages: [ListenTogetherChatMessage] = (value["messages"]?.array ?? []).compactMap { row in
-            guard let text = row["text"]?.string, !text.isEmpty else { return nil }
-            let user = row["userId"]?.string ?? ""
-            return ListenTogetherChatMessage(userId: user, nickname: row["nickname"]?.string ?? "", text: text,
-                                             time: Int64(row["time"]?.double ?? 0), isMine: user == selfID)
-        }
-        return (messages, value["via"]?.string ?? "?", Self.chatState(value["chat"]))
-    }
-
-    /// Where it went (always the chat room id from 1.2.2-ethan), the ltType that worked and how many were tried.
-    func chatSend(roomID: String, text: String) async throws -> (via: String, ltType: String, tried: Int) {
-        let value = try await invoke("chatSend", [.string(roomID), .string(text)], timeout: 20)
-        return (value["via"]?.string ?? "?", value["ltType"]?.string ?? "?", value["tried"]?.int ?? 1)
-    }
-
-
     // MARK: - Calls
 
     /// One call into the plugin; its request trace (variant, HTTP status,
@@ -182,16 +159,7 @@ struct ListenTogetherClient {
         for (key, item) in value["extras"]?.object ?? [:] {
             if let text = item.string ?? item.bool.map({ $0 ? "true" : "false" }) { extras[key] = text }
         }
-        return ListenTogetherRoom(id: id, creatorId: value["creatorId"]?.string ?? "", users: users, extras: extras,
-                                  chat: chatState(value["chat"]))
-    }
-
-    /// The plugin's `chat` summary (1.2.2-ethan+): has-id flag, ltType and the unlock numbers.
-    static func chatState(_ value: JSONValue?) -> ListenTogetherChatState? {
-        guard let value, value.object != nil else { return nil }
-        func ms(_ key: String) -> Int? { value[key]?.double.map { Int($0.rounded()) } }
-        return ListenTogetherChatState(hasChatRoomId: value["hasChatRoomId"]?.bool == true, ltType: value["ltType"]?.string,
-                                       unlockTextChatNeededMs: ms("unlockTextChatNeededMs"), unlockChatNeededMs: ms("unlockChatNeededMs"))
+        return ListenTogetherRoom(id: id, creatorId: value["creatorId"]?.string ?? "", users: users, extras: extras)
     }
 
     /// An epoch-milliseconds field whose name says it is a time, when the reply carries one.
@@ -226,7 +194,7 @@ enum ListenTogetherError: LocalizedError {
 @MainActor
 enum ListenTogetherTrace {
     private static var quiet: [String: (count: Int, since: Date, signature: String)] = [:]
-    private static let foldedMembers: Set<String> = ["playback", "heartbeat", "chatHistory"]
+    private static let foldedMembers: Set<String> = ["playback", "heartbeat"]
 
     static func record(member: String, trace: [JSONValue]?, failure: String?) {
         let steps = (trace ?? []).map(describe)
@@ -260,27 +228,9 @@ enum ListenTogetherTrace {
             return "过期副本(\(stale))→改用\(step["retried"]?.string ?? "?")" + (step["fresher"]?.bool == true ? "✓" : "✗")
         }
         if let version = step["retryVersion"]?.int { return "版本重试 v\(version)" }
-        if let keys = step["chatKeys"]?.array {
-            let names = keys.compactMap(\.string)
-            return "聊天字段[\(names.isEmpty ? "无" : names.joined(separator: ","))] chatRoomId=\(step["chatRoomId"]?.bool == true ? "有" : "无")"
-        }
         if let seq = step["seq"], seq["clientSeq"] != nil {
             let stamps = (seq["stampKeys"]?.array ?? []).compactMap(\.string)
             return "新指令 \(seq["type"]?.string ?? "?") 来自\(seq["author"]?.string == "self" ? "自己" : "对方") clientSeq=\(seq["clientSeq"]?.int ?? 0) serverSeq=\(seq["serverSeq"]?.int ?? 0) 时间字段[\(stamps.isEmpty ? "无" : stamps.joined(separator: ","))]"
-        }
-        if step["call"]?.string == "chatStatus" {
-            return "聊天前先读 status → chatRoomId=\(step["chatRoomId"]?.bool == true ? "有" : "无")"
-        }
-        if step["call"]?.string == "chatSend", let ltType = step["ltType"]?.string {
-            let outcome = step["ok"]?.bool == true ? "成功" : "失败 code=\(step["code"]?.string ?? step["code"]?.int.map(String.init) ?? "?")"
-            return "chatSend via=\(step["via"]?.string ?? "?") ltType=\(ltType) \(outcome)"
-        }
-        if let via = step["via"]?.string, let call = step["call"]?.string, call.hasPrefix("chat") {
-            if let rows = step["rows"]?.int {
-                let keys = (step["keys"]?.array ?? []).compactMap(\.string).joined(separator: ",")
-                return "\(call) via=\(via) 条数=\(rows) 字段[\(keys)]"
-            }
-            return "\(call) via=\(via)"
         }
         let variant = step["v"]?.string ?? "?"
         let http = step["http"]?.int.map { $0 == 200 ? "" : " HTTP\($0)" } ?? ""

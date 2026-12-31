@@ -41,19 +41,7 @@ final class ListenTogetherController: ObservableObject {
     @Published private(set) var shareURL: URL?
     /// The friend's song when this side could not play it (VIP, no copyright…).
     @Published private(set) var unplayableNotice: String?
-    @Published var sheetOrigin: SheetOrigin? {
-        didSet { if sheetOrigin != nil, oldValue == nil { chatPollSoon() } }
-    }
-
-    // 实验: room chat (the multi room's HTTP chat API, tried on the 1v1 room).
-    @Published private(set) var chatMessages: [ListenTogetherChatMessage] = []
-    /// A line under the chat: the server's refusal, or why it is paused.
-    @Published private(set) var chatNotice: String?
-    @Published private(set) var chatSending = false
-    /// Send lock from the room's unlock fields (inferred: listening time still
-    /// needed before text chat unlocks), counted down locally between status reads.
-    @Published private(set) var chatLock: ListenTogetherChatLock?
-    var chatSupported: Bool { ListenTogetherClient.netease()?.supportsChat == true }
+    @Published var sheetOrigin: SheetOrigin?
 
     var isInRoom: Bool { room != nil && phase != .resumable }
     var isBusy: Bool { if case .starting = phase { true } else { false } }
@@ -84,22 +72,12 @@ final class ListenTogetherController: ObservableObject {
     private var quickRetries = 0
     private var loggedObservation: ListenTogetherSyncEngine.Observation?
     private var lastClockLog: Date = .distantPast
-    private var chatLoop: Task<Void, Never>?
-    private var chatDue: Date = .distantPast
-    private var chatBackoff: TimeInterval = 0
-    private var chatBlockedUntil: Date = .distantPast
-    private var lastChatSend: Date = .distantPast
-    private var chatLoggedHealthy: Date = .distantPast
-    private var chatLastVia: String?
-    private var chatUnlockLogged: (text: Int?, chat: Int?, at: Date)?
 
     private static let pollInterval: TimeInterval = 1
     /// After a stale copy or a failed poll: ask again this soon (a few times).
     private static let quickPollInterval: TimeInterval = 0.3
     private static let quickRetryLimit = 4
     private static let backgroundPollInterval: TimeInterval = 2
-    private static let chatInterval: TimeInterval = 3
-    private static let chatSendSpacing: TimeInterval = 2
     private static let statusInterval: TimeInterval = 5
     private static let giveUpAfter: TimeInterval = 10 * 60
 
@@ -263,9 +241,6 @@ final class ListenTogetherController: ObservableObject {
         loop?.cancel(); loop = nil
         reportChain?.cancel(); reportChain = nil
         pendingSeek?.cancel(); pendingSeek = nil
-        chatLoop?.cancel(); chatLoop = nil
-        chatSending = false
-        chatLock = nil
         observers.removeAll()
         if PlayerService.shared.listenTogetherHooks === self { PlayerService.shared.listenTogetherHooks = nil }
         engine = nil
@@ -316,18 +291,8 @@ final class ListenTogetherController: ObservableObject {
         clock = ListenTogetherClock()
         quickRetries = 0
         loggedObservation = nil
-        chatMessages = []
-        chatNotice = nil
-        chatBackoff = 0
-        chatBlockedUntil = .distantPast
-        chatLastVia = nil
-        chatLock = nil
-        chatUnlockLogged = nil
-        noteChat(joined.chat)
         let roomID = joined.id
         loop = Task { [weak self] in await self?.run(roomID: roomID) }
-        chatLoop?.cancel()
-        chatLoop = Task { [weak self] in await self?.runChat(roomID: roomID) }
     }
 
     private func run(roomID: String) async {
@@ -401,7 +366,6 @@ final class ListenTogetherController: ObservableObject {
                 log("心跳间隔改为 \(Int(interval))s")
             }
             room = current
-            noteChat(current.chat)
             updateMembers(current, announce: true)
             if phase != .reconnecting { phase = friend == nil ? .waiting : .connected }
         } catch {
@@ -714,149 +678,6 @@ final class ListenTogetherController: ObservableObject {
             log("心跳失败：\(RunLog.describe(error))", level: .warning)
             _ = handle(error)
         }
-    }
-
-    // MARK: - Chat (实验)
-
-    private static let chatHistoryPath = "/api/listen/together/multi/match/msg/history"
-    private static let chatSendPath = "/api/middle/im/chatroom/send"
-
-    private func chatPollSoon() { chatDue = .distantPast }
-
-    /// Reads the room's chat about every 3 s while the sheet is open. A refusal
-    /// pauses it (30 s, doubling to 5 min; 5 min straight away on 405 / 407 / -462)
-    /// and is shown under the chat.
-    private func runChat(roomID: String) async {
-        while !Task.isCancelled, room?.id == roomID {
-            let now = Date()
-            if sheetOrigin != nil, phase != .resumable, now >= chatDue, now >= chatBlockedUntil,
-               let client = ListenTogetherClient.netease(), client.supportsChat, let selfID {
-                chatDue = now.addingTimeInterval(Self.chatInterval)
-                do {
-                    let (messages, via, chat) = try await client.chatHistory(roomID: roomID, selfID: selfID)
-                    guard !Task.isCancelled, room?.id == roomID else { return }
-                    if let chat { noteChat(chat) }
-                    let before = chatMessages.count
-                    chatMessages = ListenTogetherChatMessage.merge(chatMessages, with: messages)
-                    chatBackoff = 0
-                    if chatNotice != nil, chatSending == false { chatNotice = nil }
-                    let changed = chatMessages.count != before || via != chatLastVia
-                    if changed || Date().timeIntervalSince(chatLoggedHealthy) >= 60 {
-                        chatLoggedHealthy = Date()
-                        log("聊天 history \(Self.chatHistoryPath) code=200 via=\(via) 收到 \(messages.count) 条（显示 \(chatMessages.count)）")
-                    }
-                    chatLastVia = via
-                } catch {
-                    guard !Task.isCancelled, room?.id == roomID else { return }
-                    chatFailed(error, call: "history", path: Self.chatHistoryPath)
-                }
-            }
-            try? await Task.sleep(for: .milliseconds(500))
-        }
-    }
-
-    /// Sends one message (at most one every 2 s; nothing while paused by a refusal).
-    func sendChat(_ text: String) async {
-        let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !message.isEmpty, let roomID = room?.id, let selfID, !chatSending else { return }
-        guard let client = ListenTogetherClient.netease(), client.supportsChat else {
-            chatNotice = String(localized: "网易云插件版本过旧，请安装 1.2.1-ethan 以上")
-            return
-        }
-        let now = Date()
-        if let chatLock, chatLock.isLocked(at: now) {
-            chatNotice = String(localized: "聊天将在 \(chatLock.minutesLeft(at: now)) 分钟后解锁，暂不能发送")
-            return
-        }
-        if now < chatBlockedUntil {
-            chatNotice = String(localized: "聊天暂停中（服务器拒绝过），\(Int(chatBlockedUntil.timeIntervalSince(now)) + 1) 秒后可再试")
-            return
-        }
-        guard now.timeIntervalSince(lastChatSend) >= Self.chatSendSpacing else {
-            chatNotice = String(localized: "发送太快了，请稍等两秒")
-            return
-        }
-        lastChatSend = now
-        chatSending = true
-        defer { chatSending = false }
-        let pending = ListenTogetherChatMessage(userId: selfID, nickname: me?.nickname ?? "", text: message,
-                                                time: 0, isMine: true, isPending: true)
-        chatMessages.append(pending)
-        do {
-            let sent = try await client.chatSend(roomID: roomID, text: message)
-            guard room?.id == roomID else { return }
-            log("聊天 send \(Self.chatSendPath) code=200 via=\(sent.via) ltType=\(sent.ltType)（试了 \(sent.tried) 种）")
-            chatNotice = nil
-            chatPollSoon()
-        } catch {
-            guard room?.id == roomID else { return }
-            chatMessages.removeAll { $0.isPending && $0.text == message }
-            chatFailed(error, call: "send", path: Self.chatSendPath)
-        }
-    }
-
-    /// Takes the room's chat fields from a status (or history) reply: updates the
-    /// send lock and logs the unlock numbers when they first appear, when the lock
-    /// opens or closes, and otherwise once a minute (to see them count down).
-    private func noteChat(_ chat: ListenTogetherChatState?) {
-        guard let chat else { return }
-        let now = Date()
-        let wasLocked = chatLock?.isLocked(at: now) ?? false
-        chatLock = ListenTogetherChatLock.from(chat, at: now)
-        let isLocked = chatLock != nil
-        let text = chat.unlockTextChatNeededMs, general = chat.unlockChatNeededMs
-        let previous = chatUnlockLogged
-        let changedLock = previous == nil || wasLocked != isLocked
-        // Once a minute even when unchanged: a value that stays the same is as telling as one that falls.
-        guard changedLock || now.timeIntervalSince(previous!.at) >= 60 else { return }
-        func show(_ value: Int?) -> String { value.map(String.init) ?? "无" }
-        var line = "聊天解锁字段 unlockTextChatNeededMs=\(show(text)) unlockChatNeededMs=\(show(general)) chatRoomId=\(chat.hasChatRoomId ? "有" : "无")"
-        if let ltType = chat.ltType { line += " ltType=\(ltType)" }
-        if let previous, let before = previous.text ?? previous.chat, let after = text ?? general {
-            let elapsed = Int(now.timeIntervalSince(previous.at) * 1000)
-            line += "（距上次 \(elapsed / 1000)s，变化 \(after - before) ms）"
-        }
-        line += isLocked ? " → 发送锁定（推测：一起听时长未满）" : " → 可发送"
-        log(line)
-        chatUnlockLogged = (text, general, now)
-    }
-
-    private func chatFailed(_ error: Error, call: String, path: String) {
-        let plugin = error as? PluginError
-        let code = plugin?.details?["code"]?.string ?? plugin?.code ?? "?"
-        let http = plugin?.details?["http"]?.int
-        // No chat room id yet (status had none): not a server refusal, nothing was sent.
-        if code == "no-chatroom" {
-            log("聊天 \(call) 未发送：status 里还没有 chatRoomId（不会用 roomId 代替）", level: .warning)
-            chatNotice = String(localized: "还没拿到聊天室信息，稍后再试")
-            lastStatusCheck = .distantPast
-            return
-        }
-        let verify = plugin?.details?["verify"]?.bool == true
-        // 499 「受网络环境影响，发送失败」: seen on a 1v1 room (12-31) while the
-        // room still had chat unlock time left; backed off like 405 / 407.
-        let hard = verify || code == "405" || code == "407" || code == "499" || code == "-462"
-        chatBackoff = hard ? 300 : min(max(chatBackoff * 2, 30), 300)
-        chatBlockedUntil = Date().addingTimeInterval(chatBackoff)
-        let reason = plugin?.message ?? RunLog.describe(error)
-        let httpText = http.map { " HTTP\($0)" } ?? ""
-        var unlockText = ""
-        if code == "499" {
-            let chat = room?.chat
-            func show(_ value: Int?) -> String { value.map(String.init) ?? "无" }
-            unlockText = "；此刻 unlockTextChatNeededMs=\(show(chat?.unlockTextChatNeededMs)) unlockChatNeededMs=\(show(chat?.unlockChatNeededMs))"
-            if let chatLock { unlockText += "（本地倒计时剩 \(chatLock.remaining(at: Date())) ms）" }
-        }
-        log("聊天 \(call) \(path)\(httpText) code=\(code) 失败：\(reason)\(unlockText)；\(Int(chatBackoff))s 后再试", level: .warning)
-        if code == "499" {
-            let locked = (room?.chat?.lockMs ?? 0) > 0 || chatLock?.isLocked(at: Date()) == true
-            chatNotice = locked
-                ? String(localized: "聊天暂未解锁（服务器拒绝 499：\(reason)）。可能要一起听满一定时长，\(Int(chatBackoff / 60)) 分钟内不再发送")
-                : String(localized: "服务器拒绝 499：\(reason)。\(Int(chatBackoff / 60)) 分钟内不再发送")
-        } else {
-            chatNotice = String(localized: "服务器拒绝（\(code)）：\(reason)。\(Int(chatBackoff)) 秒内不再请求")
-        }
-        if Self.kind(of: error) == .authRequired { _ = handle(error) }
     }
 
     // MARK: - Failures

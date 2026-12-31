@@ -107,8 +107,6 @@ struct ListenTogetherRoom: Equatable, Sendable {
     var users: [ListenTogetherUser]
     /// Scalar fields the plugin passed through (expiry, intervals…), by name.
     var extras: [String: String] = [:]
-    /// What the room replies said about its chat (plugin 1.2.2-ethan+), nil when unknown.
-    var chat: ListenTogetherChatState? = nil
 
     func friend(of selfID: String) -> ListenTogetherUser? { users.first { $0.id != selfID } }
 }
@@ -220,72 +218,6 @@ struct ListenTogetherClock: Equatable, Sendable {
     var offsetMs: Double? { samples > 0 ? (lowerMs + upperMs) / 2 : nil }
     /// ± how far off `offsetMs` can be, ms.
     var uncertaintyMs: Double? { samples > 0 ? (upperMs - lowerMs) / 2 : nil }
-}
-
-// MARK: - Chat (实验)
-
-/// The room's chat as the status reply describes it (numbers only; the chat
-/// room id itself stays in the plugin). `unlockTextChatNeededMs` /
-/// `unlockChatNeededMs` are inferred to be the listening time still needed
-/// before (text) chat unlocks; the run log watches them to confirm they fall.
-struct ListenTogetherChatState: Equatable, Sendable {
-    var hasChatRoomId = false
-    var ltType: String?
-    var unlockTextChatNeededMs: Int?
-    var unlockChatNeededMs: Int?
-
-    /// The wait that gates sending text: the text-chat one, else the general one.
-    var lockMs: Int? { unlockTextChatNeededMs ?? unlockChatNeededMs }
-}
-
-/// The send lock, counted down locally between status reads.
-struct ListenTogetherChatLock: Equatable, Sendable {
-    /// ms still needed when last read from the server, and when that was.
-    var remainingMs: Int
-    var readAt: Date
-
-    /// ms left at `now` (never below 0).
-    func remaining(at now: Date) -> Int {
-        max(0, remainingMs - Int(now.timeIntervalSince(readAt) * 1000))
-    }
-    func isLocked(at now: Date) -> Bool { remaining(at: now) > 0 }
-    /// Whole minutes shown in 「聊天将在 X 分钟后解锁」 (rounded up, at least 1 while locked).
-    func minutesLeft(at now: Date) -> Int {
-        let ms = remaining(at: now)
-        return ms <= 0 ? 0 : max(1, Int((Double(ms) / 60_000).rounded(.up)))
-    }
-    /// From a status reply: a lock while the gating value is > 0, else nil.
-    static func from(_ chat: ListenTogetherChatState?, at now: Date) -> ListenTogetherChatLock? {
-        guard let ms = chat?.lockMs, ms > 0 else { return nil }
-        return ListenTogetherChatLock(remainingMs: ms, readAt: now)
-    }
-}
-
-struct ListenTogetherChatMessage: Equatable, Sendable, Identifiable {
-    var userId: String
-    var nickname: String
-    var text: String
-    /// Epoch ms as the server stamped it (0: unknown).
-    var time: Int64
-    var isMine: Bool
-    /// Not confirmed by the server yet (sent from here, history not caught up).
-    var isPending = false
-
-    /// The server gives no message id: sender + send time (+ text for messages without a time).
-    var id: String { time > 0 ? "\(userId):\(time)" : "\(userId):0:\(text)" }
-
-    /// History merged into what is shown: deduplicated by sender + send time,
-    /// oldest first, a pending local copy dropped once the server has it.
-    static func merge(_ shown: [ListenTogetherChatMessage], with fetched: [ListenTogetherChatMessage],
-                      limit: Int = 200) -> [ListenTogetherChatMessage] {
-        var byID: [String: ListenTogetherChatMessage] = [:]
-        for message in shown where !message.isPending { byID[message.id] = message }
-        for message in fetched { byID[message.id] = message }
-        var merged = byID.values.sorted { ($0.time, $0.id) < ($1.time, $1.id) }
-        let confirmed = Set(merged.filter(\.isMine).map(\.text))
-        merged += shown.filter { $0.isPending && !confirmed.contains($0.text) }
-        return Array(merged.suffix(limit))
-    }
 }
 
 // MARK: - Sync engine

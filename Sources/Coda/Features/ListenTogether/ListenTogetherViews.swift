@@ -151,8 +151,6 @@ struct ListenTogetherSheet: View {
     @State private var inviteText = ""
     @State private var confirmingEnd = false
     @FocusState private var inviteFocused: Bool
-    @State private var chatText = ""
-    @FocusState private var chatFocused: Bool
 
     var body: some View {
         ScrollView {
@@ -318,9 +316,6 @@ struct ListenTogetherSheet: View {
             if let track = player.currentTrack {
                 nowPlaying(track)
             }
-            if controller.chatSupported {
-                chatSection
-            }
             Button(role: .destructive) { confirmingEnd = true } label: {
                 Text(controller.isCreator ? "结束一起听" : "退出一起听")
                     .font(Theme.Typography.body.weight(.semibold))
@@ -332,117 +327,6 @@ struct ListenTogetherSheet: View {
             }
             .buttonStyle(.pressable)
         }
-    }
-
-    // MARK: Chat (实验)
-
-    private var chatSection: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.control) {
-            HStack(spacing: 6) {
-                Label("房间聊天", systemImage: "bubble.left.and.bubble.right")
-                    .font(Theme.Typography.secondary.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Text("实验")
-                    .font(Theme.Typography.badge)
-                    .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(Capsule().fill(Color.orange.opacity(0.18)))
-                    .foregroundStyle(.orange)
-                Spacer(minLength: 0)
-            }
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 6) {
-                        if controller.chatMessages.isEmpty {
-                            Text("还没有消息。网易云的双人一起听可能不支持第三方读取聊天，这里只是试验。")
-                                .font(Theme.Typography.caption)
-                                .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        ForEach(controller.chatMessages) { message in
-                            chatBubble(message).id(message.id)
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
-                .frame(minHeight: 60, maxHeight: 180)
-                .onChange(of: controller.chatMessages.count) { _ in
-                    if let last = controller.chatMessages.last {
-                        withAnimation(AppAnimation.standard) { proxy.scrollTo(last.id, anchor: .bottom) }
-                    }
-                }
-            }
-            if let lock = controller.chatLock {
-                TimelineView(.periodic(from: .now, by: 15)) { context in
-                    if lock.isLocked(at: context.date) {
-                        Label("聊天将在 \(lock.minutesLeft(at: context.date)) 分钟后解锁", systemImage: "lock.fill")
-                            .font(Theme.Typography.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text("（推测：网易云要求一起听满一定时长才能聊天，按服务器的 unlockTextChatNeededMs 倒计时）")
-                            .font(Theme.Typography.caption)
-                            .foregroundStyle(.tertiary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
-            if let notice = controller.chatNotice {
-                Text(notice)
-                    .font(Theme.Typography.caption)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            HStack(spacing: Theme.Spacing.control) {
-                TextField("说点什么…", text: $chatText)
-                    .textFieldStyle(.plain)
-                    .focused($chatFocused)
-                    .submitLabel(.send)
-                    .onSubmit(sendChat)
-                    .padding(.vertical, 9)
-                    .padding(.horizontal, 14)
-                    .background(Capsule().fill(Color.primary.opacity(0.06)))
-                Button(action: sendChat) {
-                    Image(systemName: controller.chatSending ? "ellipsis" : "paperplane.fill")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 38, height: 38)
-                        .background(Circle().fill(Theme.accent))
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.pressable)
-                .disabled(controller.chatSending || chatLocked || chatText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-        }
-        .padding(Theme.Spacing.component)
-        .background(RoundedRectangle(cornerRadius: Theme.Radius.panel, style: .continuous)
-            .fill(Color(uiColor: .secondarySystemBackground)))
-    }
-
-    private func chatBubble(_ message: ListenTogetherChatMessage) -> some View {
-        let name = message.isMine ? String(localized: "我")
-            : (message.nickname.isEmpty ? (controller.friend?.nickname ?? String(localized: "好友")) : message.nickname)
-        return VStack(alignment: message.isMine ? .trailing : .leading, spacing: 2) {
-            Text(message.isPending ? name + " · " + String(localized: "未确认") : name)
-                .font(Theme.Typography.caption)
-                .foregroundStyle(.secondary)
-            Text(message.text)
-                .font(Theme.Typography.body)
-                .padding(.horizontal, 10).padding(.vertical, 6)
-                .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(message.isMine ? Theme.accent.opacity(0.18) : Color.primary.opacity(0.07)))
-                .opacity(message.isPending ? 0.6 : 1)
-                .textSelection(.enabled)
-        }
-        .frame(maxWidth: .infinity, alignment: message.isMine ? .trailing : .leading)
-    }
-
-    /// Sending is off while the room's chat unlock wait is still running.
-    private var chatLocked: Bool { controller.chatLock?.isLocked(at: Date()) == true }
-
-    private func sendChat() {
-        let text = chatText
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !controller.chatSending, !chatLocked else { return }
-        chatText = ""
-        Task { await controller.sendChat(text) }
     }
 
     private var roomTitle: String {
