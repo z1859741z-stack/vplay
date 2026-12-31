@@ -41,7 +41,16 @@ final class ListenTogetherController: ObservableObject {
     @Published private(set) var shareURL: URL?
     /// The friend's song when this side could not play it (VIP, no copyright…).
     @Published private(set) var unplayableNotice: String?
-    @Published var sheetOrigin: SheetOrigin?
+    @Published var sheetOrigin: SheetOrigin? {
+        didSet { if sheetOrigin != nil, oldValue == nil { chatPollSoon() } }
+    }
+
+    // 实验: room chat (the multi room's HTTP chat API, tried on the 1v1 room).
+    @Published private(set) var chatMessages: [ListenTogetherChatMessage] = []
+    /// A line under the chat: the server's refusal, or why it is paused.
+    @Published private(set) var chatNotice: String?
+    @Published private(set) var chatSending = false
+    var chatSupported: Bool { ListenTogetherClient.netease()?.supportsChat == true }
 
     var isInRoom: Bool { room != nil && phase != .resumable }
     var isBusy: Bool { if case .starting = phase { true } else { false } }
@@ -67,9 +76,26 @@ final class ListenTogetherController: ObservableObject {
     private var holdingForRoom = false
     private var pendingSeek: Task<Void, Never>?
     private var restoreChecked = false
+    private var clock = ListenTogetherClock()
+    /// Polls left at the short interval after a stale or failed one.
+    private var quickRetries = 0
+    private var loggedObservation: ListenTogetherSyncEngine.Observation?
+    private var lastClockLog: Date = .distantPast
+    private var chatLoop: Task<Void, Never>?
+    private var chatDue: Date = .distantPast
+    private var chatBackoff: TimeInterval = 0
+    private var chatBlockedUntil: Date = .distantPast
+    private var lastChatSend: Date = .distantPast
+    private var chatLoggedHealthy: Date = .distantPast
+    private var chatLastVia: String?
 
     private static let pollInterval: TimeInterval = 1
+    /// After a stale copy or a failed poll: ask again this soon (a few times).
+    private static let quickPollInterval: TimeInterval = 0.3
+    private static let quickRetryLimit = 4
     private static let backgroundPollInterval: TimeInterval = 2
+    private static let chatInterval: TimeInterval = 3
+    private static let chatSendSpacing: TimeInterval = 2
     private static let statusInterval: TimeInterval = 5
     private static let giveUpAfter: TimeInterval = 10 * 60
 
@@ -233,6 +259,8 @@ final class ListenTogetherController: ObservableObject {
         loop?.cancel(); loop = nil
         reportChain?.cancel(); reportChain = nil
         pendingSeek?.cancel(); pendingSeek = nil
+        chatLoop?.cancel(); chatLoop = nil
+        chatSending = false
         observers.removeAll()
         if PlayerService.shared.listenTogetherHooks === self { PlayerService.shared.listenTogetherHooks = nil }
         engine = nil
@@ -280,8 +308,18 @@ final class ListenTogetherController: ObservableObject {
         lastSongID = lastLocalSongID()
         PlayerService.shared.listenTogetherHooks = self
         observePlayer()
+        clock = ListenTogetherClock()
+        quickRetries = 0
+        loggedObservation = nil
+        chatMessages = []
+        chatNotice = nil
+        chatBackoff = 0
+        chatBlockedUntil = .distantPast
+        chatLastVia = nil
         let roomID = joined.id
         loop = Task { [weak self] in await self?.run(roomID: roomID) }
+        chatLoop?.cancel()
+        chatLoop = Task { [weak self] in await self?.runChat(roomID: roomID) }
     }
 
     private func run(roomID: String) async {
@@ -297,11 +335,19 @@ final class ListenTogetherController: ObservableObject {
                 guard !Task.isCancelled, room?.id == roomID else { return }
             }
             do {
-                let snapshot = try await client.playback(roomID: roomID)
+                let (snapshot, info) = try await client.poll(roomID: roomID)
                 guard !Task.isCancelled, room?.id == roomID else { return }
                 recovered()
-                lastSnapshotRandomMode = snapshot.randomMode
-                await apply(snapshot, client: client)
+                noteClock(info)
+                let skipped = await apply(snapshot, stale: info.stale, client: client)
+                if !skipped { lastSnapshotRandomMode = snapshot.randomMode }
+                // A stale copy: ask again soon instead of waiting a full interval.
+                if skipped || info.stale != nil {
+                    if quickRetries == 0 { log("房间副本过期（\(info.stale ?? "旧指令")），稍后快速重读", level: .warning) }
+                    quickRetries = min(quickRetries + 1, Self.quickRetryLimit + 1)
+                } else {
+                    quickRetries = 0
+                }
             } catch is CancellationError {
                 return
             } catch {
@@ -320,7 +366,11 @@ final class ListenTogetherController: ObservableObject {
         #if os(iOS)
         if UIApplication.shared.applicationState != .active { interval = Self.backgroundPollInterval }
         #endif
+        if quickRetries > 0, quickRetries <= Self.quickRetryLimit { interval = Self.quickPollInterval }
+        // The first failure is retried quickly; repeated ones back off.
+        if failures == 1 { interval = 0.5 }
         if failures > 1 { interval = min(pow(2, Double(failures - 1)), 15) }
+        engine?.tuning.observationLatency = interval / 2 + clock.rttMs / 2000
         pollDue = Date().addingTimeInterval(interval)
         // Short slices, so a local change or returning to the app polls at once.
         while !Task.isCancelled, Date() < pollDue {
@@ -379,19 +429,49 @@ final class ListenTogetherController: ObservableObject {
 
     // MARK: - Room → player
 
-    private func apply(_ snapshot: ListenTogetherSnapshot, client: ListenTogetherClient) async {
-        guard var engine else { return }
-        let actions = engine.ingest(snapshot, local: localState(), now: Date())
+    /// Applies one poll; true when the engine skipped it as a stale copy.
+    @discardableResult
+    private func apply(_ snapshot: ListenTogetherSnapshot, stale: String?, client: ListenTogetherClient) async -> Bool {
+        guard var engine else { return false }
+        if let offset = clock.offsetMs { engine.clockOffsetMs = offset }
+        let actions = engine.ingest(snapshot, local: localState(), now: Date(), staleHint: stale != nil)
+        let skipped = engine.staleStreak > 0
         self.engine = engine
-        guard !actions.isEmpty else { return }
+        logObservation(engine.lastObservation)
+        guard !actions.isEmpty else { return skipped }
         if holdingForRoom, actions.contains(where: Self.movesSong) {
             holdingForRoom = false
             unplayableNotice = nil
         }
         for action in actions {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else { return skipped }
             await perform(action, client: client)
         }
+        return skipped
+    }
+
+    /// The server clock offset from this poll's Date header; logged when it settles or moves.
+    private func noteClock(_ info: ListenTogetherClient.PollInfo) {
+        guard let date = info.serverDateMs, let sent = info.sentMs, let received = info.receivedMs else { return }
+        let before = clock.offsetMs
+        clock.add(serverDateMs: date, sentMs: sent, receivedMs: received)
+        guard let offset = clock.offsetMs, let spread = clock.uncertaintyMs else { return }
+        let moved = before.map { abs($0 - offset) > 250 } ?? true
+        if moved || Date().timeIntervalSince(lastClockLog) > 300 {
+            lastClockLog = Date()
+            log("服务器时差 \(Int(offset.rounded()))ms ±\(Int(spread.rounded()))ms（\(clock.samples) 次采样，RTT \(Int(clock.rttMs))ms）")
+        }
+    }
+
+    /// One line per newly adopted partner command: how old it was when first seen.
+    private func logObservation(_ observation: ListenTogetherSyncEngine.Observation?) {
+        guard let observation, observation != loggedObservation else { return }
+        loggedObservation = observation
+        let c = observation.command
+        let offset = clock.offsetMs.map { "\(Int($0.rounded()))ms" } ?? "未知"
+        log("对方指令 \(c.type) \(c.targetSongId) @\(c.progressMs / 1000)s seq=\(c.clientSeq)/\(c.serverSeq)，"
+            + "首次看到时已过 \(String(format: "%.1f", Double(observation.ageMs) / 1000))s"
+            + "（\(observation.stamped ? "按服务器时间戳" : "无时间戳，按轮询估计")，时差 \(offset)，RTT \(Int(clock.rttMs))ms）")
     }
 
     private static func movesSong(_ action: ListenTogetherAction) -> Bool {
@@ -409,7 +489,7 @@ final class ListenTogetherController: ObservableObject {
             republishLocalState()
 
         case .replaceQueue(let ids, let startAt, let positionMs, let play):
-            log("应用对方播放列表 \(ids.count) 首，当前 \(startAt) @\(positionMs / 1000)s \(play ? "播放" : "暂停")")
+            log("应用对方播放列表 \(ids.count) 首，当前 \(startAt) @\(String(format: "%.1f", Double(positionMs) / 1000))s \(play ? "播放" : "暂停")")
             let tracks = await resolveTracks(ids, client: client)
             guard let start = tracks.first(where: { Self.neteaseID(of: $0) == startAt }) else {
                 return songUnavailableLocally(id: startAt)
@@ -418,7 +498,7 @@ final class ListenTogetherController: ObservableObject {
             engine?.didApplyQueue(Self.effectiveOrder())
 
         case .jump(let songID, let positionMs, let play):
-            log("切到 \(songID) @\(positionMs / 1000)s")
+            log("切到 \(songID) @\(String(format: "%.1f", Double(positionMs) / 1000))s")
             guard let track = localTrack(songID) else {
                 return await perform(.loadSong(songId: songID, positionMs: positionMs, play: play), client: client)
             }
@@ -432,7 +512,8 @@ final class ListenTogetherController: ObservableObject {
             engine?.didApplyQueue(Self.effectiveOrder())
 
         case .seek(let positionMs):
-            log("对齐进度 → \(positionMs / 1000)s（本地 \(Int(player.livePlaybackTime))s）")
+            let localMs = Int(player.livePlaybackTime * 1000)
+            log("对齐进度 → \(String(format: "%.1f", Double(positionMs) / 1000))s（本地 \(String(format: "%.1f", Double(localMs) / 1000))s，差 \(positionMs - localMs)ms）")
             driving { player.seek(to: Double(positionMs) / 1000) }
 
         case .setPlaying(let playing):
@@ -624,6 +705,93 @@ final class ListenTogetherController: ObservableObject {
             log("心跳失败：\(RunLog.describe(error))", level: .warning)
             _ = handle(error)
         }
+    }
+
+    // MARK: - Chat (实验)
+
+    private static let chatHistoryPath = "/api/listen/together/multi/match/msg/history"
+    private static let chatSendPath = "/api/middle/im/chatroom/send"
+
+    private func chatPollSoon() { chatDue = .distantPast }
+
+    /// Reads the room's chat about every 3 s while the sheet is open. A refusal
+    /// pauses it (30 s, doubling to 5 min; 5 min straight away on 405 / 407 / -462)
+    /// and is shown under the chat.
+    private func runChat(roomID: String) async {
+        while !Task.isCancelled, room?.id == roomID {
+            let now = Date()
+            if sheetOrigin != nil, phase != .resumable, now >= chatDue, now >= chatBlockedUntil,
+               let client = ListenTogetherClient.netease(), client.supportsChat, let selfID {
+                chatDue = now.addingTimeInterval(Self.chatInterval)
+                do {
+                    let (messages, via) = try await client.chatHistory(roomID: roomID, selfID: selfID)
+                    guard !Task.isCancelled, room?.id == roomID else { return }
+                    let before = chatMessages.count
+                    chatMessages = ListenTogetherChatMessage.merge(chatMessages, with: messages)
+                    chatBackoff = 0
+                    if chatNotice != nil, chatSending == false { chatNotice = nil }
+                    let changed = chatMessages.count != before || via != chatLastVia
+                    if changed || Date().timeIntervalSince(chatLoggedHealthy) >= 60 {
+                        chatLoggedHealthy = Date()
+                        log("聊天 history \(Self.chatHistoryPath) code=200 via=\(via) 收到 \(messages.count) 条（显示 \(chatMessages.count)）")
+                    }
+                    chatLastVia = via
+                } catch {
+                    guard !Task.isCancelled, room?.id == roomID else { return }
+                    chatFailed(error, call: "history", path: Self.chatHistoryPath)
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+    }
+
+    /// Sends one message (at most one every 2 s; nothing while paused by a refusal).
+    func sendChat(_ text: String) async {
+        let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !message.isEmpty, let roomID = room?.id, let selfID, !chatSending else { return }
+        guard let client = ListenTogetherClient.netease(), client.supportsChat else {
+            chatNotice = String(localized: "网易云插件版本过旧，请安装 1.2.1-ethan 以上")
+            return
+        }
+        let now = Date()
+        if now < chatBlockedUntil {
+            chatNotice = String(localized: "聊天暂停中（服务器拒绝过），\(Int(chatBlockedUntil.timeIntervalSince(now)) + 1) 秒后可再试")
+            return
+        }
+        guard now.timeIntervalSince(lastChatSend) >= Self.chatSendSpacing else {
+            chatNotice = String(localized: "发送太快了，请稍等两秒")
+            return
+        }
+        lastChatSend = now
+        chatSending = true
+        defer { chatSending = false }
+        let pending = ListenTogetherChatMessage(userId: selfID, nickname: me?.nickname ?? "", text: message,
+                                                time: 0, isMine: true, isPending: true)
+        chatMessages.append(pending)
+        do {
+            let via = try await client.chatSend(roomID: roomID, text: message)
+            guard room?.id == roomID else { return }
+            log("聊天 send \(Self.chatSendPath) code=200 via=\(via)")
+            chatNotice = nil
+            chatPollSoon()
+        } catch {
+            guard room?.id == roomID else { return }
+            chatMessages.removeAll { $0.isPending && $0.text == message }
+            chatFailed(error, call: "send", path: Self.chatSendPath)
+        }
+    }
+
+    private func chatFailed(_ error: Error, call: String, path: String) {
+        let plugin = error as? PluginError
+        let code = plugin?.details?["code"]?.int.map(String.init) ?? plugin?.code ?? "?"
+        let verify = plugin?.details?["verify"]?.bool == true
+        let hard = verify || code == "405" || code == "407" || code == "-462"
+        chatBackoff = hard ? 300 : min(max(chatBackoff * 2, 30), 300)
+        chatBlockedUntil = Date().addingTimeInterval(chatBackoff)
+        let reason = plugin?.message ?? RunLog.describe(error)
+        log("聊天 \(call) \(path) code=\(code) 失败：\(reason)；\(Int(chatBackoff))s 后再试", level: .warning)
+        chatNotice = String(localized: "服务器拒绝（\(code)）：\(reason)。\(Int(chatBackoff)) 秒内不再请求")
+        if Self.kind(of: error) == .authRequired { _ = handle(error) }
     }
 
     // MARK: - Failures

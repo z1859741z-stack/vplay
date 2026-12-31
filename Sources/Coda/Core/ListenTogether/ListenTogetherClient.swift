@@ -47,8 +47,28 @@ struct ListenTogetherClient {
         return room
     }
 
+    /// What a poll says about itself (plugin 1.2.1+; nil fields on older plugins).
+    struct PollInfo: Sendable {
+        /// Why the plugin thinks the reply is an old copy of the room (both variants tried), or nil.
+        var stale: String?
+        /// The server's Date header (epoch ms) and when the request left / came back (device epoch ms).
+        var serverDateMs: Double?
+        var sentMs: Double?
+        var receivedMs: Double?
+    }
+
     func playback(roomID: String) async throws -> ListenTogetherSnapshot {
+        try await poll(roomID: roomID).snapshot
+    }
+
+    func poll(roomID: String) async throws -> (snapshot: ListenTogetherSnapshot, info: PollInfo) {
         let value = try await invoke("playback", [.string(roomID)])
+        let info = PollInfo(stale: value["stale"]?.string, serverDateMs: value["clock"]?["date"]?.double,
+                            sentMs: value["clock"]?["sent"]?.double, receivedMs: value["clock"]?["recv"]?.double)
+        return (Self.snapshot(value), info)
+    }
+
+    private static func snapshot(_ value: JSONValue) -> ListenTogetherSnapshot {
         let ids: (JSONValue?) -> [String] = { ($0?.array ?? []).compactMap(\.string) }
         var versions: [String: Int] = [:]
         for row in value["versions"]?.array ?? [] {
@@ -67,7 +87,7 @@ struct ListenTogetherClient {
                 userId: raw["userId"]?.string ?? "",
                 clientSeq: raw["clientSeq"]?.int ?? 0,
                 serverSeq: raw["serverSeq"]?.int ?? 0,
-                serverTimeMs: Self.timestamp(in: raw["extras"]?.object ?? [:]))
+                serverTimeMs: timestamp(in: raw["extras"]?.object ?? [:]))
         }
         return ListenTogetherSnapshot(displayIds: ids(value["displayIds"]), randomIds: ids(value["randomIds"]),
                                       playMode: value["playMode"]?.string ?? "", versions: versions, command: command)
@@ -106,6 +126,27 @@ struct ListenTogetherClient {
 
     func endRoom(roomID: String) async throws {
         _ = try await invoke("endRoom", [.string(roomID)])
+    }
+
+    // MARK: - Chat (实验)
+
+    /// The plugin has the experimental chat calls (1.2.1-ethan+).
+    var supportsChat: Bool { platform.has(Self.capability, "chatHistory") && platform.has(Self.capability, "chatSend") }
+
+    func chatHistory(roomID: String, selfID: String) async throws -> (messages: [ListenTogetherChatMessage], via: String) {
+        let value = try await invoke("chatHistory", [.string(roomID)], timeout: 15)
+        let messages: [ListenTogetherChatMessage] = (value["messages"]?.array ?? []).compactMap { row in
+            guard let text = row["text"]?.string, !text.isEmpty else { return nil }
+            let user = row["userId"]?.string ?? ""
+            return ListenTogetherChatMessage(userId: user, nickname: row["nickname"]?.string ?? "", text: text,
+                                             time: Int64(row["time"]?.double ?? 0), isMine: user == selfID)
+        }
+        return (messages, value["via"]?.string ?? "?")
+    }
+
+    func chatSend(roomID: String, text: String) async throws -> String {
+        let value = try await invoke("chatSend", [.string(roomID), .string(text)], timeout: 15)
+        return value["via"]?.string ?? "?"
     }
 
 
@@ -175,7 +216,7 @@ enum ListenTogetherError: LocalizedError {
 @MainActor
 enum ListenTogetherTrace {
     private static var quiet: [String: (count: Int, since: Date, signature: String)] = [:]
-    private static let foldedMembers: Set<String> = ["playback", "heartbeat"]
+    private static let foldedMembers: Set<String> = ["playback", "heartbeat", "chatHistory"]
 
     static func record(member: String, trace: [JSONValue]?, failure: String?) {
         let steps = (trace ?? []).map(describe)
@@ -209,6 +250,21 @@ enum ListenTogetherTrace {
             return "过期副本(\(stale))→改用\(step["retried"]?.string ?? "?")" + (step["fresher"]?.bool == true ? "✓" : "✗")
         }
         if let version = step["retryVersion"]?.int { return "版本重试 v\(version)" }
+        if let keys = step["chatKeys"]?.array {
+            let names = keys.compactMap(\.string)
+            return "聊天字段[\(names.isEmpty ? "无" : names.joined(separator: ","))] chatRoomId=\(step["chatRoomId"]?.bool == true ? "有" : "无")"
+        }
+        if let seq = step["seq"], seq["clientSeq"] != nil {
+            let stamps = (seq["stampKeys"]?.array ?? []).compactMap(\.string)
+            return "新指令 \(seq["type"]?.string ?? "?") 来自\(seq["author"]?.string == "self" ? "自己" : "对方") clientSeq=\(seq["clientSeq"]?.int ?? 0) serverSeq=\(seq["serverSeq"]?.int ?? 0) 时间字段[\(stamps.isEmpty ? "无" : stamps.joined(separator: ","))]"
+        }
+        if let via = step["via"]?.string, let call = step["call"]?.string, call.hasPrefix("chat") {
+            if let rows = step["rows"]?.int {
+                let keys = (step["keys"]?.array ?? []).compactMap(\.string).joined(separator: ",")
+                return "\(call) via=\(via) 条数=\(rows) 字段[\(keys)]"
+            }
+            return "\(call) via=\(via)"
+        }
         let variant = step["v"]?.string ?? "?"
         let http = step["http"]?.int.map { $0 == 200 ? "" : " HTTP\($0)" } ?? ""
         let code = step["code"]?.string ?? step["err"]?.string ?? "?"

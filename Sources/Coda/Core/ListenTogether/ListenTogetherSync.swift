@@ -181,16 +181,100 @@ enum ListenTogetherLocalEvent: Equatable, Sendable {
     case queueChanged(ids: [String])
 }
 
+// MARK: - Server clock
+
+/// This device's offset to NetEase's clock, from the HTTP `Date` header of
+/// poll replies (whole seconds). Each reply bounds the offset: the server's
+/// second `D` started at or before the reply left the server and ended after
+/// the request arrived, so `D - recv ≤ offset < D + 1000 - sent`. Intersecting
+/// the bounds of many replies narrows the offset to well under a second.
+struct ListenTogetherClock: Equatable, Sendable {
+    private(set) var lowerMs: Double = -.infinity
+    private(set) var upperMs: Double = .infinity
+    private(set) var samples = 0
+    /// The last round trip, ms.
+    private(set) var rttMs: Double = 0
+
+    /// One reply: the server's Date (epoch ms, whole seconds), when the request
+    /// left and when its answer arrived (this device's epoch ms).
+    mutating func add(serverDateMs: Double, sentMs: Double, receivedMs: Double) {
+        guard receivedMs >= sentMs, receivedMs - sentMs < 10_000 else { return }
+        rttMs = receivedMs - sentMs
+        let lower = serverDateMs - receivedMs
+        let upper = serverDateMs + 1000 - sentMs
+        if lower > upperMs || upper < lowerMs {
+            // Inconsistent with what was learned (the device clock jumped): start over.
+            lowerMs = lower
+            upperMs = upper
+            samples = 1
+            return
+        }
+        lowerMs = max(lowerMs, lower)
+        upperMs = min(upperMs, upper)
+        samples += 1
+    }
+
+    /// Server time minus device time, ms (nil before the first sample).
+    var offsetMs: Double? { samples > 0 ? (lowerMs + upperMs) / 2 : nil }
+    /// ± how far off `offsetMs` can be, ms.
+    var uncertaintyMs: Double? { samples > 0 ? (upperMs - lowerMs) / 2 : nil }
+}
+
+// MARK: - Chat (实验)
+
+struct ListenTogetherChatMessage: Equatable, Sendable, Identifiable {
+    var userId: String
+    var nickname: String
+    var text: String
+    /// Epoch ms as the server stamped it (0: unknown).
+    var time: Int64
+    var isMine: Bool
+    /// Not confirmed by the server yet (sent from here, history not caught up).
+    var isPending = false
+
+    /// The server gives no message id: sender + send time (+ text for messages without a time).
+    var id: String { time > 0 ? "\(userId):\(time)" : "\(userId):0:\(text)" }
+
+    /// History merged into what is shown: deduplicated by sender + send time,
+    /// oldest first, a pending local copy dropped once the server has it.
+    static func merge(_ shown: [ListenTogetherChatMessage], with fetched: [ListenTogetherChatMessage],
+                      limit: Int = 200) -> [ListenTogetherChatMessage] {
+        var byID: [String: ListenTogetherChatMessage] = [:]
+        for message in shown where !message.isPending { byID[message.id] = message }
+        for message in fetched { byID[message.id] = message }
+        var merged = byID.values.sorted { ($0.time, $0.id) < ($1.time, $1.id) }
+        let confirmed = Set(merged.filter(\.isMine).map(\.text))
+        merged += shown.filter { $0.isPending && !confirmed.contains($0.text) }
+        return Array(merged.suffix(limit))
+    }
+}
+
 // MARK: - Sync engine
 
 /// The room ↔ player state machine. One per room session; all times come in
 /// as arguments so it is deterministic under test.
 struct ListenTogetherSyncEngine: Sendable {
     struct Tuning: Sendable {
-        /// A follower more than this far from the room's position seeks.
-        var driftToleranceMs = 1_000
-        /// A periodic drift fix waits this long after the previous one.
-        var driftCooldown: TimeInterval = 6
+        /// On a partner's PLAY / PAUSE, a follower more than this far from the room's position seeks.
+        var driftToleranceMs = 800
+        /// On a partner's explicit seek (PROGRESS / GOTO), the tolerance is this.
+        var seekToleranceMs = 300
+        /// The periodic check corrects drift above this, once it is seen on
+        /// `driftConfirmations` polls in a row in the same direction (one
+        /// sample can be a buffering blip; two in a row is real drift).
+        var periodicDriftMs = 500
+        var driftConfirmations = 2
+        /// Drift above this is corrected on the first sample.
+        var largeDriftMs = 2_000
+        /// A periodic drift fix waits this long after the previous one (and
+        /// after any seek), so a seek that has not settled is not chased.
+        var driftCooldown: TimeInterval = 3
+        /// A server-stamped command is trusted up to this old (with the clock offset applied).
+        var stampWindow: TimeInterval = 300
+        /// A stale copy that keeps coming back this many polls in a row, with a
+        /// command never seen before, is taken as the room's real state (the
+        /// partner's app restarted its counter).
+        var staleAcceptAfter = 3
         /// Extrapolating an old command stops being trustworthy after this.
         var extrapolationLimit: TimeInterval = 10 * 60
         /// Local changes matching what the room just asked for are echoes for this long.
@@ -199,6 +283,15 @@ struct ListenTogetherSyncEngine: Sendable {
         var seekEchoWindow: TimeInterval = 2
         /// The average age of a command when a poll first sees it (half the poll interval plus the round trip).
         var observationLatency: TimeInterval = 0.6
+    }
+
+    /// How a partner command was timed when it was first adopted (for the run log).
+    struct Observation: Equatable, Sendable {
+        var command: ListenTogetherCommand
+        /// The command's age when first seen, ms.
+        var ageMs: Int
+        /// True when the age came from the command's server stamp.
+        var stamped: Bool
     }
 
     struct Expectation: Equatable, Sendable {
@@ -226,6 +319,18 @@ struct ListenTogetherSyncEngine: Sendable {
     private(set) var lastReported: (songId: String, isPlaying: Bool)?
     private(set) var clientSeq = 0
     private(set) var playlistVersion = 0
+    /// Server time minus device time, ms (from ListenTogetherClock).
+    var clockOffsetMs: Double = 0
+    /// The newest command seen per partner, by (clientSeq, serverSeq), and the
+    /// signatures of partner commands already seen: an older or repeated one
+    /// is a stale copy of the room and is never applied again.
+    private(set) var newestByAuthor: [String: (clientSeq: Int, serverSeq: Int)] = [:]
+    private(set) var seenPartnerSignatures: [String] = []
+    /// Consecutive stale replies, and the signature they carried.
+    private(set) var staleStreak = 0
+    private var staleSignature: String?
+    private(set) var lastObservation: Observation?
+    private var driftSamples: (count: Int, sign: Int, at: Date) = (0, 0, .distantPast)
     /// Set when the app returns to the foreground or reconnects: the next
     /// snapshot is applied in full, not only what changed.
     var needsFullResync = false
@@ -253,25 +358,89 @@ struct ListenTogetherSyncEngine: Sendable {
     /// Where the room's song is now, by the partner's last command.
     func expectedRemotePositionMs(now: Date) -> Int? {
         guard let clock = remoteClock else { return nil }
-        return Self.position(of: clock.command, seenAt: clock.seenAt, now: now, latency: tuning.observationLatency)
+        return position(of: clock.command, seenAt: clock.seenAt, now: now)
     }
 
-    static func position(of command: ListenTogetherCommand, seenAt: Date, now: Date, latency: TimeInterval) -> Int {
-        guard command.isPlaying else { return max(0, command.progressMs) }
-        var age = now.timeIntervalSince(seenAt) + latency
+    private func position(of command: ListenTogetherCommand, seenAt: Date, now: Date) -> Int {
+        Self.position(of: command, seenAt: seenAt, now: now, latency: tuning.observationLatency,
+                      clockOffsetMs: clockOffsetMs, stampWindow: tuning.stampWindow)
+    }
+
+    /// The command's age at `now`, seconds, and whether its server stamp gave it.
+    static func age(of command: ListenTogetherCommand, seenAt: Date, now: Date, latency: TimeInterval,
+                    clockOffsetMs: Double = 0, stampWindow: TimeInterval = 300) -> (seconds: TimeInterval, stamped: Bool) {
         if let stamp = command.serverTimeMs {
-            let stamped = now.timeIntervalSince1970 - Double(stamp) / 1000
-            // Only a sane stamp replaces the estimate (clocks differ between devices).
-            if stamped >= 0, stamped <= 15 { age = stamped }
+            // The stamp is the server's clock; compare it with the server's now.
+            let serverNow = now.timeIntervalSince1970 + clockOffsetMs / 1000
+            let stamped = serverNow - Double(stamp) / 1000
+            // A stamp slightly in the future is clock noise; a far one is not a send time.
+            if stamped >= -2, stamped <= stampWindow { return (max(0, stamped), true) }
         }
-        return max(0, command.progressMs + Int((max(0, age) * 1000).rounded()))
+        return (max(0, now.timeIntervalSince(seenAt) + latency), false)
+    }
+
+    static func position(of command: ListenTogetherCommand, seenAt: Date, now: Date, latency: TimeInterval,
+                         clockOffsetMs: Double = 0, stampWindow: TimeInterval = 300) -> Int {
+        guard command.isPlaying else { return max(0, command.progressMs) }
+        let age = age(of: command, seenAt: seenAt, now: now, latency: latency, clockOffsetMs: clockOffsetMs, stampWindow: stampWindow).seconds
+        return max(0, command.progressMs + Int((age * 1000).rounded()))
+    }
+
+    // MARK: Stale copies
+
+    /// Whether a partner command is older than (or the same as) one already seen from that partner.
+    func isOldPartnerCommand(_ command: ListenTogetherCommand) -> Bool {
+        guard command.userId != selfID, !command.userId.isEmpty else { return false }
+        if command.signature != lastCommandSignature, seenPartnerSignatures.contains(command.signature) { return true }
+        guard let newest = newestByAuthor[command.userId] else { return false }
+        if command.clientSeq > 0, newest.clientSeq > 0, command.clientSeq != newest.clientSeq {
+            return command.clientSeq < newest.clientSeq
+        }
+        if command.clientSeq == newest.clientSeq, command.serverSeq > 0, newest.serverSeq > 0 {
+            return command.serverSeq < newest.serverSeq
+        }
+        return false
+    }
+
+    private mutating func notePartner(_ command: ListenTogetherCommand) {
+        guard command.userId != selfID, !command.userId.isEmpty else { return }
+        newestByAuthor[command.userId] = (command.clientSeq, command.serverSeq)
+        if !seenPartnerSignatures.contains(command.signature) {
+            seenPartnerSignatures.append(command.signature)
+            if seenPartnerSignatures.count > 32 { seenPartnerSignatures.removeFirst(seenPartnerSignatures.count - 32) }
+        }
     }
 
     /// Reads one poll of the room and returns what the player should do.
-    mutating func ingest(_ snapshot: ListenTogetherSnapshot, local: ListenTogetherLocalState, now: Date) -> [ListenTogetherAction] {
+    mutating func ingest(_ snapshot: ListenTogetherSnapshot, local: ListenTogetherLocalState, now: Date,
+                         staleHint: Bool = false) -> [ListenTogetherAction] {
         // Keep this side's counters ahead of anything the room already saw from it.
         if let version = snapshot.versions[selfID] { playlistVersion = max(playlistVersion, version) }
         if let command = snapshot.command, command.userId == selfID { clientSeq = max(clientSeq, command.clientSeq) }
+
+        // A stale copy of the room (an older partner command, or one the
+        // plugin flagged) is not applied: following it would rewind the song.
+        // The partner's clock keeps running meanwhile, so drift is still kept.
+        if hasSynced {
+            let repeated = snapshot.command.map { $0.userId != selfID && $0.signature != lastCommandSignature
+                && seenPartnerSignatures.contains($0.signature) } ?? false
+            let older = snapshot.command.map { isOldPartnerCommand($0) } ?? false
+            if repeated || older || staleHint {
+                let signature = snapshot.command?.signature ?? "-"
+                staleStreak = signature == staleSignature ? staleStreak + 1 : 1
+                staleSignature = signature
+                // A command seen before is never taken again; a never-seen
+                // older one, or a plugin hint alone, is taken once it persists.
+                if repeated || staleStreak < tuning.staleAcceptAfter {
+                    if let fix = driftFix(local: local, now: now) { return [fix] }
+                    return []
+                }
+                if let command = snapshot.command, command.userId != selfID { newestByAuthor[command.userId] = nil }
+            }
+        }
+        staleStreak = 0
+        staleSignature = nil
+        if let command = snapshot.command { notePartner(command) }
 
         let queueChanged = snapshot.queueSignature != lastQueueSignature
         let commandChanged = snapshot.command?.signature != lastCommandSignature
@@ -320,13 +489,13 @@ struct ListenTogetherSyncEngine: Sendable {
             working.positionMs = position
             working.isPlaying = play
             if commandMoves, let command {
-                remoteClock = (command, now)
+                adopt(command, now: now)
                 return actions
             }
         }
 
         if commandChanged, let command = snapshot.command, command.userId != selfID, !command.targetSongId.isEmpty {
-            remoteClock = (command, now)
+            adopt(command, now: now)
             actions += follow(command, snapshot: snapshot, local: working, now: now)
             return actions
         }
@@ -339,7 +508,17 @@ struct ListenTogetherSyncEngine: Sendable {
     private func startPosition(for snapshot: ListenTogetherSnapshot, songId: String, now: Date) -> Int {
         guard let command = snapshot.command, command.targetSongId == songId else { return 0 }
         let seenAt = remoteClock?.command == command ? remoteClock!.seenAt : now
-        return Self.position(of: command, seenAt: seenAt, now: now, latency: tuning.observationLatency)
+        return position(of: command, seenAt: seenAt, now: now)
+    }
+
+    /// The partner's command becomes the follower's clock.
+    private mutating func adopt(_ command: ListenTogetherCommand, now: Date) {
+        if remoteClock?.command != command {
+            let age = Self.age(of: command, seenAt: now, now: now, latency: tuning.observationLatency,
+                               clockOffsetMs: clockOffsetMs, stampWindow: tuning.stampWindow)
+            lastObservation = Observation(command: command, ageMs: Int((age.seconds * 1000).rounded()), stamped: age.stamped)
+            remoteClock = (command, now)
+        }
     }
 
     private mutating func applyFully(_ snapshot: ListenTogetherSnapshot, local: ListenTogetherLocalState, now: Date) -> [ListenTogetherAction] {
@@ -354,11 +533,12 @@ struct ListenTogetherSyncEngine: Sendable {
         }
         // A command seen before keeps the time it was first seen.
         let seenAt = (remoteClock.map { $0.command == command } == true) ? remoteClock!.seenAt : now
-        if let command, !command.targetSongId.isEmpty, command.userId != selfID { remoteClock = (command, seenAt) }
+        if let command, !command.targetSongId.isEmpty, command.userId != selfID {
+            if remoteClock?.command == command { remoteClock = (command, seenAt) } else { adopt(command, now: now) }
+        }
         let play = command?.isPlaying ?? false
         guard let songId = target ?? remoteIds.first else { return [] }
-        let position = command?.targetSongId == songId
-            ? Self.position(of: command!, seenAt: seenAt, now: now, latency: tuning.observationLatency) : 0
+        let position = command?.targetSongId == songId ? self.position(of: command!, seenAt: seenAt, now: now) : 0
         lastAppliedQueue = remoteIds.isEmpty ? nil : remoteIds
 
         var actions: [ListenTogetherAction] = []
@@ -392,7 +572,7 @@ struct ListenTogetherSyncEngine: Sendable {
     private mutating func follow(_ command: ListenTogetherCommand, snapshot: ListenTogetherSnapshot,
                                  local: ListenTogetherLocalState, now: Date) -> [ListenTogetherAction] {
         let target = command.targetSongId
-        let position = Self.position(of: command, seenAt: now, now: now, latency: tuning.observationLatency)
+        let position = self.position(of: command, seenAt: now, now: now)
         let play = command.isPlaying
         var actions: [ListenTogetherAction] = []
         if local.songId != target {
@@ -408,9 +588,10 @@ struct ListenTogetherSyncEngine: Sendable {
         } else {
             let explicitSeek = command.kind == .progress || command.kind == .goTo
             let drift = abs(local.positionMs - position)
-            if drift > tuning.driftToleranceMs || (explicitSeek && drift > 300) {
+            if drift > tuning.driftToleranceMs || (explicitSeek && drift > tuning.seekToleranceMs) {
                 actions.append(.seek(positionMs: position))
                 lastDriftFix = now
+                driftSamples = (0, 0, .distantPast)
             }
             if local.isPlaying != play { actions.append(.setPlaying(play)) }
             if !actions.isEmpty { expect(songId: target, isPlaying: play, now: now, seeks: actions.contains { if case .seek = $0 { true } else { false } }) }
@@ -425,9 +606,25 @@ struct ListenTogetherSyncEngine: Sendable {
               now.timeIntervalSince(clock.seenAt) <= tuning.extrapolationLimit,
               now.timeIntervalSince(lastDriftFix) >= tuning.driftCooldown,
               now >= seekEchoUntil,
-              let expected = expectedRemotePositionMs(now: now) else { return nil }
-        // Generous for the periodic check: buffering on either side is normal.
-        guard abs(local.positionMs - expected) > tuning.driftToleranceMs + 500 else { return nil }
+              let expected = expectedRemotePositionMs(now: now) else {
+            driftSamples = (0, 0, .distantPast)
+            return nil
+        }
+        let drift = expected - local.positionMs
+        let size = abs(drift)
+        guard size > tuning.periodicDriftMs else {
+            driftSamples = (0, 0, .distantPast)
+            return nil
+        }
+        if size <= tuning.largeDriftMs {
+            // Small drift: only when it holds on consecutive polls, same direction
+            // (a single reading right after buffering or a seek is not trusted).
+            let sign = drift > 0 ? 1 : -1
+            let continues = driftSamples.sign == sign && now.timeIntervalSince(driftSamples.at) <= 3
+            driftSamples = (continues ? driftSamples.count + 1 : 1, sign, now)
+            guard driftSamples.count >= tuning.driftConfirmations else { return nil }
+        }
+        driftSamples = (0, 0, .distantPast)
         lastDriftFix = now
         seekEchoUntil = now.addingTimeInterval(tuning.seekEchoWindow)
         return .seek(positionMs: expected)

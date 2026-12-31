@@ -275,4 +275,176 @@ struct ListenTogetherSyncTests {
         let r = engine.ingest(snapshot(["1", "2", "3"], command(song: "1")), local: local("1", ms: 10_000, queue: ["1", "3"]), now: t0.addingTimeInterval(10))
         #expect(r.isEmpty)
     }
+
+    // MARK: 1.2.1 sync fixes (build 118)
+
+    @Test func partnerCommandIsFollowedWhenOwnServerSeqIsHigher() {
+        // Our own report shows in the room at serverSeq 50; the friend's newer
+        // command arrives with serverSeq 14 (another counter): it is followed.
+        var engine = ListenTogetherSyncEngine(selfID: me, isCreator: true, tuning: exact)
+        _ = engine.ingest(snapshot([], nil), local: local("1", queue: ["1", "2"]), now: t0)
+        _ = engine.ingest(snapshot(["1", "2"], command(song: "1", from: me, seq: 9, server: 50)),
+                          local: local("1", queue: ["1", "2"]), now: t0.addingTimeInterval(1))
+        let actions = engine.ingest(snapshot(["1", "2"], command("NEXT", song: "2", seq: 3, server: 14)),
+                                    local: local("1", ms: 2_000, queue: ["1", "2"]), now: t0.addingTimeInterval(2))
+        #expect(actions == [.jump(songId: "2", positionMs: 0, play: true)])
+        #expect(engine.staleStreak == 0)
+    }
+
+    @Test func staleCopyOfAnOldPartnerCommandNeverRewinds() {
+        var engine = ListenTogetherSyncEngine(selfID: me, isCreator: false, tuning: exact)
+        let first = command(song: "1", seq: 4, server: 20)
+        _ = engine.ingest(snapshot(["1", "2"], first), local: local(nil), now: t0)
+        let next = command("NEXT", song: "2", seq: 5, server: 21)
+        #expect(engine.ingest(snapshot(["1", "2"], next), local: local("1", ms: 60_000, queue: ["1", "2"]),
+                              now: t0.addingTimeInterval(60)) == [.jump(songId: "2", positionMs: 0, play: true)])
+        // The server hands out the old room state again, for a long time (seen for 2 min in a real log).
+        for second in 1...10 {
+            let r = engine.ingest(snapshot(["1", "2", "9"], first), local: local("2", ms: second * 1_000, queue: ["1", "2"]),
+                                  now: t0.addingTimeInterval(60 + Double(second)))
+            #expect(r.isEmpty)
+        }
+        #expect(engine.staleStreak == 10)
+        // Fresh again: a new command is followed at once.
+        let after = engine.ingest(snapshot(["1", "2"], command("PROGRESS", song: "2", ms: 40_000, seq: 6, server: 22)),
+                                  local: local("2", ms: 11_000, queue: ["1", "2"]), now: t0.addingTimeInterval(71))
+        #expect(after == [.seek(positionMs: 40_000)])
+        #expect(engine.staleStreak == 0)
+    }
+
+    @Test func olderNeverSeenCommandIsTakenOnceItPersists() {
+        // The friend's app restarted its counter: clientSeq 1 after 10.
+        var engine = ListenTogetherSyncEngine(selfID: me, isCreator: false, tuning: exact)
+        _ = engine.ingest(snapshot(["1", "2"], command(song: "1", seq: 10, server: 30)), local: local(nil), now: t0)
+        let restarted = command(song: "2", seq: 1, server: 2)
+        let r1 = engine.ingest(snapshot(["1", "2"], restarted), local: local("1", ms: 5_000, queue: ["1", "2"]), now: t0.addingTimeInterval(5))
+        let r2 = engine.ingest(snapshot(["1", "2"], restarted), local: local("1", ms: 5_300, queue: ["1", "2"]), now: t0.addingTimeInterval(5.3))
+        #expect(r1.isEmpty && r2.isEmpty)
+        let r3 = engine.ingest(snapshot(["1", "2"], restarted), local: local("1", ms: 5_600, queue: ["1", "2"]), now: t0.addingTimeInterval(5.6))
+        #expect(r3 == [.jump(songId: "2", positionMs: 0, play: true)])
+    }
+
+    @Test func pluginStaleHintSkipsThePoll() {
+        var engine = ListenTogetherSyncEngine(selfID: me, isCreator: false, tuning: exact)
+        _ = engine.ingest(snapshot(["1", "2"], command(song: "1", seq: 1, server: 1)), local: local(nil), now: t0)
+        let flagged = engine.ingest(snapshot(["7"], command(song: "7", seq: 2, server: 2)),
+                                    local: local("1", ms: 3_000, queue: ["1", "2"]), now: t0.addingTimeInterval(3), staleHint: true)
+        #expect(flagged.isEmpty)
+        #expect(engine.staleStreak == 1)
+    }
+
+    @Test func goToIsCompensatedFromTheServerStampWithClockOffset() {
+        var engine = ListenTogetherSyncEngine(selfID: me, isCreator: false, tuning: exact)
+        _ = engine.ingest(snapshot(["1", "2"], command(song: "1", seq: 1, server: 1)), local: local(nil), now: t0)
+        // The server clock runs 5 s ahead of this device; the friend's GOTO was
+        // stamped 20 s ago by the server's clock (replica lag): start at 20 s, not 0.
+        engine.clockOffsetMs = 5_000
+        let now = t0.addingTimeInterval(30)
+        var goTo = command("GOTO", song: "2", ms: 0, seq: 2, server: 2)
+        goTo.serverTimeMs = Int64((now.timeIntervalSince1970 + 5 - 20) * 1000)
+        let actions = engine.ingest(snapshot(["1", "2"], goTo), local: local("1", ms: 30_000, queue: ["1", "2"]), now: now)
+        #expect(actions == [.jump(songId: "2", positionMs: 20_000, play: true)])
+        #expect(engine.lastObservation?.stamped == true)
+        #expect(engine.lastObservation?.ageMs == 20_000)
+    }
+
+    @Test func stampOlderThanFifteenSecondsIsStillUsed() {
+        let now = t0
+        var cmd = command(song: "1", ms: 1_000)
+        cmd.serverTimeMs = Int64((now.timeIntervalSince1970 - 25) * 1000)
+        #expect(ListenTogetherSyncEngine.position(of: cmd, seenAt: now, now: now, latency: 0.5) == 26_000)
+        // A stamp far away is not a send time: fall back to the poll estimate.
+        cmd.serverTimeMs = Int64((now.timeIntervalSince1970 - 3_600) * 1000)
+        #expect(ListenTogetherSyncEngine.position(of: cmd, seenAt: now, now: now, latency: 0.5) == 1_500)
+    }
+
+    @Test func unstampedCommandUsesObservationLatency() {
+        var tuning = exact
+        tuning.observationLatency = 0.55
+        var engine = ListenTogetherSyncEngine(selfID: me, isCreator: false, tuning: tuning)
+        _ = engine.ingest(snapshot(["1", "2"], command(song: "1", seq: 1, server: 1)), local: local(nil), now: t0)
+        let actions = engine.ingest(snapshot(["1", "2"], command("NEXT", song: "2", seq: 2, server: 2)),
+                                    local: local("1", ms: 9_000, queue: ["1", "2"]), now: t0.addingTimeInterval(9))
+        #expect(actions == [.jump(songId: "2", positionMs: 550, play: true)])
+        #expect(engine.lastObservation?.stamped == false)
+    }
+
+    @Test func smallDriftNeedsTwoReadingsLargeDriftIsImmediate() {
+        var engine = ListenTogetherSyncEngine(selfID: me, isCreator: false, tuning: exact)
+        let start = command(song: "1", ms: 0, seq: 1, server: 1)
+        _ = engine.ingest(snapshot(["1"], start), local: local(nil), now: t0)
+        // 0.7 s behind once: nothing; still 0.7 s behind a second later: seek.
+        let a = engine.ingest(snapshot(["1"], start), local: local("1", ms: 9_300, queue: ["1"]), now: t0.addingTimeInterval(10))
+        #expect(a.isEmpty)
+        let b = engine.ingest(snapshot(["1"], start), local: local("1", ms: 10_300, queue: ["1"]), now: t0.addingTimeInterval(11))
+        #expect(b == [.seek(positionMs: 11_000)])
+        // Right after the seek (cooldown, seek still settling) nothing is chased.
+        let c = engine.ingest(snapshot(["1"], start), local: local("1", ms: 11_000, queue: ["1"]), now: t0.addingTimeInterval(12))
+        #expect(c.isEmpty)
+        // Drift that flips direction is not confirmed (no ping-pong on noisy readings).
+        let d1 = engine.ingest(snapshot(["1"], start), local: local("1", ms: 15_700, queue: ["1"]), now: t0.addingTimeInterval(15))
+        let d2 = engine.ingest(snapshot(["1"], start), local: local("1", ms: 15_300, queue: ["1"]), now: t0.addingTimeInterval(16))
+        #expect(d1.isEmpty && d2.isEmpty)
+        // 3 s off: corrected on the first reading.
+        let e = engine.ingest(snapshot(["1"], start), local: local("1", ms: 17_000, queue: ["1"]), now: t0.addingTimeInterval(20))
+        #expect(e == [.seek(positionMs: 20_000)])
+    }
+
+    @Test func driftWithinHalfASecondIsLeftAlone() {
+        var engine = ListenTogetherSyncEngine(selfID: me, isCreator: false, tuning: exact)
+        let start = command(song: "1", ms: 0, seq: 1, server: 1)
+        _ = engine.ingest(snapshot(["1"], start), local: local(nil), now: t0)
+        for second in 10...14 {
+            let r = engine.ingest(snapshot(["1"], start), local: local("1", ms: second * 1_000 - 400, queue: ["1"]),
+                                  now: t0.addingTimeInterval(Double(second)))
+            #expect(r.isEmpty)
+        }
+    }
+}
+
+@Suite("一起听 server clock")
+struct ListenTogetherClockTests {
+    @Test func boundsNarrowToTheTrueOffset() throws {
+        // Server clock 2 345 ms ahead; Date headers are whole seconds; RTT 60 ms.
+        var clock = ListenTogetherClock()
+        let truth = 2_345.0
+        var sent = 1_800_000_000_000.0
+        for step in 0..<40 {
+            sent += 1_037 + Double(step % 7) * 13
+            let atServer = sent + 30 + truth
+            let date = (atServer / 1000).rounded(.down) * 1000
+            clock.add(serverDateMs: date, sentMs: sent, receivedMs: sent + 60)
+        }
+        let offset = try #require(clock.offsetMs)
+        #expect(abs(offset - truth) <= 60)
+        #expect(clock.uncertaintyMs! <= 60)
+        #expect(clock.rttMs == 60)
+    }
+
+    @Test func clockJumpStartsOver() {
+        var clock = ListenTogetherClock()
+        clock.add(serverDateMs: 1_000_000, sentMs: 1_000_000, receivedMs: 1_000_050)
+        clock.add(serverDateMs: 1_000_000, sentMs: 900_000, receivedMs: 900_050)
+        #expect(clock.samples == 1)
+        #expect(clock.offsetMs! > 99_000)
+    }
+}
+
+@Suite("一起听 chat (实验)")
+struct ListenTogetherChatTests {
+    @Test func mergeDedupesBySenderAndTimeAndConfirmsPending() {
+        let a = ListenTogetherChatMessage(userId: "200", nickname: "f", text: "你好", time: 1_000, isMine: false)
+        let pending = ListenTogetherChatMessage(userId: "100", nickname: "", text: "在吗", time: 0, isMine: true, isPending: true)
+        var shown = ListenTogetherChatMessage.merge([], with: [a])
+        shown.append(pending)
+        // History before the server has our message: pending stays, a not doubled.
+        shown = ListenTogetherChatMessage.merge(shown, with: [a])
+        #expect(shown.map(\.text) == ["你好", "在吗"])
+        #expect(shown.last?.isPending == true)
+        // The server has it now: the pending copy is replaced.
+        let mine = ListenTogetherChatMessage(userId: "100", nickname: "", text: "在吗", time: 2_000, isMine: true)
+        shown = ListenTogetherChatMessage.merge(shown, with: [mine, a])
+        #expect(shown.map(\.text) == ["你好", "在吗"])
+        #expect(shown.allSatisfy { !$0.isPending })
+    }
 }
